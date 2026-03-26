@@ -132,7 +132,7 @@ class EmotionEngine(
         }
 
         // 우선순위 확인: 현재 감정의 우선순위가 더 높으면 무시
-        if (priority.ordinal < currentPriority.ordinal && !isAutoRevertExpired()) {
+        if (priority.ordinal < currentPriority.ordinal) {
             WatchAiboLogger.d(TAG, "낮은 우선순위 감정 무시: ${emotion.name}($priority) < " +
                     "${currentEmotion.name}($currentPriority)")
             return
@@ -157,6 +157,13 @@ class EmotionEngine(
         targetExpression = EyeExpression.fromEmotion(emotion)
         targetGlowColor = emotion.glowColor
 
+        // 감정별 전환 속도 적용
+        transitionDurationMs = if (emotion == Emotion.NEUTRAL) {
+            previousEmotion.transitionOutMs
+        } else {
+            emotion.transitionInMs
+        }.coerceIn(MIN_TRANSITION_DURATION_MS, MAX_TRANSITION_DURATION_MS)
+
         // 전환 시작 (다음 update에서 시간 설정됨)
         isTransitioning = true
         transitionProgress = 0f
@@ -167,6 +174,7 @@ class EmotionEngine(
         emotionSetTimeMs = -1L // update에서 설정
 
         WatchAiboLogger.i(TAG, "감정 설정: ${emotion.name} (우선순위: $priority, " +
+                "전환: ${transitionDurationMs}ms, " +
                 "자동복귀: ${if (emotion.shouldAutoRevert) "${emotion.autoRevertMs}ms" else "없음"})")
     }
 
@@ -237,6 +245,42 @@ class EmotionEngine(
     }
 
     /**
+     * 우선순위 체크 없이 감정을 강제 전환한다.
+     * 자동 복귀 등 시스템 내부 메커니즘에서 사용.
+     */
+    private fun forceRevert(emotion: Emotion, trigger: String) {
+        WatchAiboLogger.emotion(
+            from = currentEmotion.displayName,
+            to = emotion.displayName,
+            trigger = trigger
+        )
+
+        previousEmotion = currentEmotion
+        previousExpression = getCurrentInterpolatedExpression()
+        previousGlowColor = getCurrentInterpolatedColor()
+
+        currentEmotion = emotion
+        currentPriority = EmotionPriority.BASE
+        currentTrigger = trigger
+
+        targetExpression = EyeExpression.fromEmotion(emotion)
+        targetGlowColor = emotion.glowColor
+
+        // 현재 감정에서 나가는 전환 속도 적용
+        transitionDurationMs = currentEmotion.transitionOutMs
+            .coerceIn(MIN_TRANSITION_DURATION_MS, MAX_TRANSITION_DURATION_MS)
+
+        isTransitioning = true
+        transitionProgress = 0f
+        transitionStartTimeMs = -1L
+
+        autoRevertScheduled = emotion.shouldAutoRevert
+        emotionSetTimeMs = -1L
+
+        WatchAiboLogger.i(TAG, "강제 복귀: ${emotion.name} (전환: ${transitionDurationMs}ms, 우선순위 → BASE)")
+    }
+
+    /**
      * 현재 감정이 전환 중인지 반환한다.
      */
     fun isInTransition(): Boolean = isTransitioning
@@ -299,10 +343,9 @@ class EmotionEngine(
             WatchAiboLogger.i(TAG, "자동 복귀 실행: ${currentEmotion.name} → NEUTRAL " +
                     "(${elapsed}ms 경과, 설정: ${currentEmotion.autoRevertMs}ms)")
 
-            setEmotion(
+            forceRevert(
                 emotion = Emotion.NEUTRAL,
-                trigger = "자동 복귀 (${currentEmotion.displayName} → 기본)",
-                priority = EmotionPriority.BASE
+                trigger = "자동 복귀 (${currentEmotion.displayName} → 기본)"
             )
             autoRevertScheduled = false
         }
@@ -356,16 +399,6 @@ class EmotionEngine(
         } else {
             targetGlowColor
         }
-    }
-
-    /**
-     * 자동 복귀 시간이 만료되었는지 확인한다.
-     * (우선순위 판단 시 사용)
-     */
-    private fun isAutoRevertExpired(): Boolean {
-        if (!currentEmotion.shouldAutoRevert || emotionSetTimeMs < 0L) return false
-        // 정확한 시간 확인은 update에서 하므로, 여기서는 대략적 판단
-        return false
     }
 
     // --- 보간 유틸리티 ---
