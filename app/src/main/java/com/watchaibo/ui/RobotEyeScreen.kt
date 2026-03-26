@@ -26,6 +26,7 @@ import com.watchaibo.behavior.BehaviorController
 import com.watchaibo.engine.BlinkController
 import com.watchaibo.engine.EmotionEngine
 import com.watchaibo.engine.GazeController
+import com.watchaibo.engine.IdleLifeController
 import com.watchaibo.input.SensorEventListener
 import com.watchaibo.input.SensorHandler
 import com.watchaibo.input.TouchEventListener
@@ -110,6 +111,9 @@ fun RobotEyeScreen(
     // ── 1b. 전력 관리 컨트롤러 ──
     val powerProfileManager = remember { PowerProfileManager() }
     val frameRateController = remember { FrameRateController() }
+
+    // ── 1c. Idle Life 컨트롤러 ──
+    val idleLifeController = remember { IdleLifeController() }
 
     // ── 2. 합성 상태 ──
 
@@ -273,7 +277,8 @@ fun RobotEyeScreen(
             if (emotionEngine.currentEmotion == Emotion.SURPRISED) {
                 emotionEngine.setEmotion(
                     emotion = Emotion.HAPPY,
-                    trigger = "놀람 → 기쁨 자동 전환"
+                    trigger = "놀람 → 기쁨 자동 전환",
+                    priority = EmotionEngine.EmotionPriority.BEHAVIOR
                 )
             }
         }
@@ -373,6 +378,40 @@ fun RobotEyeScreen(
                     handleSpecialBehaviors(behaviorController, blinkController, emotionEngine, gazeController)
                 }
 
+                // 8.5) Idle Life 업데이트
+                if (animLevel != AnimationLevel.STATIC && animLevel != AnimationLevel.DEAD) {
+                    val isInEmotion = emotionEngine.currentEmotion != Emotion.NEUTRAL
+                    idleLifeController.isEnabled = true
+                    idleLifeController.update(
+                        currentTimeMs = currentTimeMs,
+                        isCurrentlyInEmotion = isInEmotion,
+                        baseEmotion = params.baseEmotion
+                    )
+
+                    // MINIMAL에서는 미세 표정만, FULL/REDUCED에서는 스파크+성격 감정도
+                    if (animLevel == AnimationLevel.FULL || animLevel == AnimationLevel.REDUCED) {
+                        // 감정 스파크 소비
+                        idleLifeController.consumeSparkEmotion()?.let { sparkEmotion ->
+                            emotionEngine.setEmotion(
+                                emotion = sparkEmotion,
+                                trigger = "Idle 감정 스파크",
+                                priority = EmotionEngine.EmotionPriority.BEHAVIOR
+                            )
+                        }
+
+                        // 성격 감정 소비
+                        idleLifeController.consumePersonalityEmotion()?.let { personalityEmotion ->
+                            emotionEngine.setEmotion(
+                                emotion = personalityEmotion,
+                                trigger = "성격 기본 감정 (${behaviorController.currentMode.displayName})",
+                                priority = EmotionEngine.EmotionPriority.BEHAVIOR
+                            )
+                        }
+                    }
+                } else {
+                    idleLifeController.isEnabled = false
+                }
+
                 // 9) 어지러움 (FULL에서만)
                 if (isDizzyActive && animLevel == AnimationLevel.FULL) {
                     dizzyRotation += DIZZY_ROTATION_SPEED
@@ -407,11 +446,15 @@ fun RobotEyeScreen(
                     bounceAnimatable.isRunning
                 frameRateController.setAnimating(isCurrentlyAnimating, currentTimeMs)
 
-                // ── EyeState 합성 (glowIntensity를 프로필에서) ──
+                // ── EyeState 합성 (glowIntensity를 프로필에서, 미세 표정 보정 포함) ──
+                val microOpenness = idleLifeController.microOpennessOffset
+                val microHeight = idleLifeController.microHeightOffset
                 eyeState = EyeState(
                     expression = emotionState.expression.copy(
                         leftEyeScale = emotionState.expression.leftEyeScale * eyeScale,
-                        rightEyeScale = emotionState.expression.rightEyeScale * eyeScale
+                        rightEyeScale = emotionState.expression.rightEyeScale * eyeScale,
+                        eyeOpenness = (emotionState.expression.eyeOpenness + microOpenness).coerceIn(0f, 1f),
+                        eyeHeight = (emotionState.expression.eyeHeight + microHeight).coerceIn(0.05f, 0.5f)
                     ),
                     emotion = activeEmotion,
                     gazeX = gazeController.currentX,
