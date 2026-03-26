@@ -1,47 +1,60 @@
 package com.watchaibo
 
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.mutableStateOf
+import androidx.wear.ambient.AmbientLifecycleObserver
 import com.watchaibo.ui.RobotEyeScreen
 import com.watchaibo.util.WatchAiboLogger
 
-/**
- * Watch Aibo 메인 액티비티.
- *
- * TicWatch Pro 5 (Wear OS) 커스텀 런처의 진입점.
- * 네온 글로우 로봇 눈 화면(RobotEyeScreen)을 전체 화면으로 표시한다.
- *
- * 주요 기능:
- * - 검은 배경 테마 (AMOLED 최적화)
- * - 화면 꺼짐 방지 (FLAG_KEEP_SCREEN_ON)
- * - 라이프사이클 로깅
- */
 class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+    // Ambient 상태
+    private val isAmbient = mutableStateOf(false)
+    private val isLowBitAmbient = mutableStateOf(false)
+    private val burnInProtectionRequired = mutableStateOf(false)
 
-        WatchAiboLogger.i(TAG, "onCreate - Watch Aibo 시작")
+    // Ambient 라이프사이클 옵저버
+    private lateinit var ambientObserver: AmbientLifecycleObserver
 
-        // 화면 꺼짐 방지 (WakeLock 대신 FLAG_KEEP_SCREEN_ON 사용)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        WatchAiboLogger.d(TAG, "FLAG_KEEP_SCREEN_ON 설정 완료")
-
-        setContent {
-            // 검은 배경 + RobotEyeScreen
-            RobotEyeScreen()
+    private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
+        override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
+            WatchAiboLogger.i(TAG, "Ambient 진입 - lowBit=${ambientDetails.deviceHasLowBitAmbient}, burnIn=${ambientDetails.burnInProtectionRequired}")
+            isAmbient.value = true
+            isLowBitAmbient.value = ambientDetails.deviceHasLowBitAmbient
+            burnInProtectionRequired.value = ambientDetails.burnInProtectionRequired
         }
 
+        override fun onExitAmbient() {
+            WatchAiboLogger.i(TAG, "Ambient 종료 → Interactive 복귀")
+            isAmbient.value = false
+        }
+
+        override fun onUpdateAmbient() {
+            WatchAiboLogger.d(TAG, "Ambient 업데이트")
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WatchAiboLogger.i(TAG, "onCreate - Watch Aibo 시작")
+
+        ambientObserver = AmbientLifecycleObserver(this, ambientCallback)
+        lifecycle.addObserver(ambientObserver)
+        WatchAiboLogger.d(TAG, "AmbientLifecycleObserver 등록 완료")
+
+        setContent {
+            RobotEyeScreen(
+                isAmbient = isAmbient.value,
+                isLowBitAmbient = isLowBitAmbient.value,
+                burnInProtectionRequired = burnInProtectionRequired.value
+            )
+        }
         WatchAiboLogger.i(TAG, "setContent 완료 - RobotEyeScreen 로드됨")
     }
 
@@ -57,8 +70,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         WatchAiboLogger.i(TAG, "onDestroy - Watch Aibo 종료")
-        // FLAG_KEEP_SCREEN_ON 해제
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        lifecycle.removeObserver(ambientObserver)
         super.onDestroy()
     }
 }

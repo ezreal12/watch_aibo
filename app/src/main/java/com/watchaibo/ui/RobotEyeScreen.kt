@@ -19,6 +19,7 @@ import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.watchaibo.behavior.BehaviorController
@@ -34,10 +35,14 @@ import com.watchaibo.input.watchAiboTouchInput
 import com.watchaibo.model.Emotion
 import com.watchaibo.model.EyeState
 import com.watchaibo.model.SpecialEffect
+import com.watchaibo.power.AnimationLevel
+import com.watchaibo.power.FrameRateController
+import com.watchaibo.power.PowerProfileManager
+import com.watchaibo.renderer.AmbientEyeRenderer
 import com.watchaibo.renderer.EyeRenderer
 import com.watchaibo.util.WatchAiboLogger
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 // ──────────────────────────────────────────────────────────
 // RobotEyeScreen - 모든 컴포넌트를 통합하는 메인 Composable
@@ -78,9 +83,17 @@ private const val DIZZY_EFFECT_DURATION_MS = 4000L
  * 모든 개별 컴포넌트(BlinkController, GazeController, EmotionEngine,
  * BehaviorController, TouchHandler, SensorHandler)를 통합하여
  * 매 프레임마다 EyeState를 합성하고 EyeRenderer에 전달한다.
+ *
+ * @param isAmbient Ambient 모드 여부 (WearOS Always-on Display)
+ * @param isLowBitAmbient 저비트 Ambient 모드 여부
+ * @param burnInProtectionRequired 번인 보호 필요 여부
  */
 @Composable
-fun RobotEyeScreen() {
+fun RobotEyeScreen(
+    isAmbient: Boolean = false,
+    isLowBitAmbient: Boolean = false,
+    burnInProtectionRequired: Boolean = false
+) {
     val context = LocalContext.current
 
     // ── 1. 컨트롤러 초기화 ──
@@ -93,6 +106,10 @@ fun RobotEyeScreen() {
     }
     val emotionEngine = remember { EmotionEngine() }
     val behaviorController = remember { BehaviorController() }
+
+    // ── 1b. 전력 관리 컨트롤러 ──
+    val powerProfileManager = remember { PowerProfileManager() }
+    val frameRateController = remember { FrameRateController() }
 
     // ── 2. 합성 상태 ──
 
@@ -112,6 +129,13 @@ fun RobotEyeScreen() {
 
     // 특수 이펙트 관리
     var currentSpecialEffect by remember { mutableStateOf(SpecialEffect.NONE) }
+
+    // 번인 보호 오프셋 (Ambient 모드)
+    var burnInOffset by remember { mutableStateOf(Offset.Zero) }
+
+    // 배터리 레벨/충전 상태를 상태 변수로 관리
+    var batteryLevel by remember { mutableStateOf(100) }
+    var isDeviceCharging by remember { mutableStateOf(false) }
 
     // ── 3. 터치 이벤트 리스너 ──
 
@@ -195,15 +219,12 @@ fun RobotEyeScreen() {
 
             override fun onBatteryLevelChanged(level: Int) {
                 WatchAiboLogger.d(TAG, "배터리 레벨: $level%")
-                if (level < 5) {
-                    WatchAiboLogger.w(TAG, "배터리 위험 수준! → DEAD")
-                    emotionEngine.setEmotion(
-                        emotion = Emotion.DEAD,
-                        trigger = "배터리 위험 (${level}%)",
-                        priority = EmotionEngine.EmotionPriority.BEHAVIOR
-                    )
-                    currentSpecialEffect = SpecialEffect.DEAD_EYES
-                }
+                batteryLevel = level
+            }
+
+            override fun onChargingStateChanged(isCharging: Boolean) {
+                WatchAiboLogger.d(TAG, "충전 상태: ${if (isCharging) "충전 중" else "방전 중"}")
+                isDeviceCharging = isCharging
             }
         }
     }
@@ -222,6 +243,24 @@ fun RobotEyeScreen() {
         onDispose {
             WatchAiboLogger.i(TAG, "센서 핸들러 정지 (onDispose)")
             sensorHandler.stop()
+        }
+    }
+
+    // ── Ambient 모드 전환 처리 ──
+    LaunchedEffect(isAmbient) {
+        frameRateController.setAmbient(isAmbient)
+        if (isAmbient) {
+            WatchAiboLogger.i(TAG, "Ambient 모드 진입 → 저전력 렌더링")
+            // 번인 보호 오프셋 초기화
+            if (burnInProtectionRequired) {
+                burnInOffset = Offset(
+                    Random.nextFloat() * 20f - 10f,
+                    Random.nextFloat() * 20f - 10f
+                )
+            }
+        } else {
+            WatchAiboLogger.i(TAG, "Interactive 모드 복귀 → 풀 렌더링")
+            burnInOffset = Offset.Zero
         }
     }
 
@@ -264,44 +303,61 @@ fun RobotEyeScreen() {
 
         while (true) {
             withFrameMillis { frameTimeMs ->
-                // deltaTime 계산 (첫 프레임은 16ms로 가정)
-                val deltaTimeMs = if (previousFrameTimeMs == 0L) {
-                    16L
-                } else {
-                    (frameTimeMs - previousFrameTimeMs).coerceIn(1L, 100L)
-                }
+                val deltaTimeMs = if (previousFrameTimeMs == 0L) 16L
+                    else (frameTimeMs - previousFrameTimeMs).coerceIn(1L, 100L)
                 previousFrameTimeMs = frameTimeMs
-
-                // 현재 시스템 시각 (절대 시각, 타이머용)
                 val currentTimeMs = SystemClock.uptimeMillis()
 
-                // ── 컨트롤러 업데이트 ──
+                // ── 배터리 프로필 업데이트 ──
+                val profileChanged = powerProfileManager.updateBattery(batteryLevel, isDeviceCharging)
+                if (profileChanged) {
+                    frameRateController.updateFromProfile(powerProfileManager.currentProfile)
+                    sensorHandler.applySensorPolicy(powerProfileManager.currentProfile.sensorPolicy)
+                }
+                val profile = powerProfileManager.currentProfile
 
-                // 1) 깜빡임 업데이트
-                val blinkProgress = blinkController.update(currentTimeMs)
+                // ── 애니메이션 레벨 체크 ──
+                val animLevel = profile.animationLevel
 
-                // 2) 시선 업데이트
-                gazeController.update(deltaTimeMs)
+                // DEAD 모드 강제 적용
+                if (animLevel == AnimationLevel.DEAD) {
+                    emotionEngine.setEmotion(
+                        emotion = Emotion.DEAD,
+                        trigger = "배터리 EMERGENCY",
+                        priority = EmotionEngine.EmotionPriority.BEHAVIOR
+                    )
+                    currentSpecialEffect = SpecialEffect.DEAD_EYES
+                }
 
-                // 3) 감정 엔진 업데이트
+                // 1) 깜빡임 (STATIC/DEAD에서는 스킵)
+                val blinkProgress = if (animLevel == AnimationLevel.STATIC || animLevel == AnimationLevel.DEAD) {
+                    0f
+                } else {
+                    blinkController.update(currentTimeMs)
+                }
+
+                // 2) 시선 (MINIMAL/STATIC/DEAD에서는 스킵)
+                if (animLevel == AnimationLevel.FULL || animLevel == AnimationLevel.REDUCED) {
+                    gazeController.update(deltaTimeMs)
+                }
+
+                // 3) 감정 엔진
                 val emotionState = emotionEngine.update(currentTimeMs)
 
-                // 4) 행동 컨트롤러 업데이트
+                // 4) 행동 컨트롤러
                 behaviorController.update(currentTimeMs)
 
-                // 5) 행동 파라미터를 컨트롤러에 반영
+                // 5) 행동 파라미터 반영
                 val params = behaviorController.currentParams
                 blinkController.setBlinkSpeed(params.blinkSpeed)
                 gazeController.setSpeed(params.gazeSpeed)
 
-                // 6) 걷기 상태 타임아웃 체크
-                if (lastStepTimeMs > 0L &&
-                    (currentTimeMs - lastStepTimeMs) > WALKING_TIMEOUT_MS
-                ) {
+                // 6) 걷기 타임아웃
+                if (lastStepTimeMs > 0L && (currentTimeMs - lastStepTimeMs) > WALKING_TIMEOUT_MS) {
                     behaviorController.onWalking(false)
                 }
 
-                // 7) BehaviorController 오버라이드 감정 반영
+                // 7) BehaviorController 오버라이드
                 behaviorController.overrideEmotion?.let { overrideEmotion ->
                     if (overrideEmotion != emotionEngine.currentEmotion) {
                         emotionEngine.setEmotion(
@@ -312,20 +368,15 @@ fun RobotEyeScreen() {
                     }
                 }
 
-                // 8) 특수 행동 체크 (윙크, 하품, 꾸벅꾸벅)
-                handleSpecialBehaviors(
-                    behaviorController = behaviorController,
-                    blinkController = blinkController,
-                    emotionEngine = emotionEngine,
-                    gazeController = gazeController
-                )
+                // 8) 특수 행동 (FULL/REDUCED에서만)
+                if (animLevel == AnimationLevel.FULL || animLevel == AnimationLevel.REDUCED) {
+                    handleSpecialBehaviors(behaviorController, blinkController, emotionEngine, gazeController)
+                }
 
-                // 9) 어지러움 이펙트 업데이트
-                if (isDizzyActive) {
+                // 9) 어지러움 (FULL에서만)
+                if (isDizzyActive && animLevel == AnimationLevel.FULL) {
                     dizzyRotation += DIZZY_ROTATION_SPEED
                     if (dizzyRotation >= 360f) dizzyRotation -= 360f
-
-                    // 시간 초과 시 어지러움 효과 종료
                     if ((currentTimeMs - dizzyStartTimeMs) > DIZZY_EFFECT_DURATION_MS) {
                         isDizzyActive = false
                         dizzyRotation = 0f
@@ -333,23 +384,30 @@ fun RobotEyeScreen() {
                             currentSpecialEffect = SpecialEffect.NONE
                         }
                     }
+                } else if (isDizzyActive && animLevel != AnimationLevel.FULL) {
+                    // 배터리 부족 시 어지러움 즉시 해제
+                    isDizzyActive = false
+                    dizzyRotation = 0f
+                    currentSpecialEffect = SpecialEffect.NONE
                 }
 
-                // 10) 특수 이펙트 자동 해제 (감정이 바뀌면)
+                // 10) 이펙트 자동 해제
                 val activeEmotion = emotionEngine.currentEmotion
-                if (currentSpecialEffect == SpecialEffect.HEART_EYES &&
-                    activeEmotion != Emotion.LOVE
-                ) {
+                if (currentSpecialEffect == SpecialEffect.HEART_EYES && activeEmotion != Emotion.LOVE) {
                     currentSpecialEffect = SpecialEffect.NONE
                 }
-                if (currentSpecialEffect == SpecialEffect.DEAD_EYES &&
-                    activeEmotion != Emotion.DEAD
-                ) {
+                if (currentSpecialEffect == SpecialEffect.DEAD_EYES && activeEmotion != Emotion.DEAD) {
                     currentSpecialEffect = SpecialEffect.NONE
                 }
 
-                // ── EyeState 합성 ──
+                // ── 애니메이션 상태 판별 ──
+                val isCurrentlyAnimating = blinkProgress > 0f ||
+                    !gazeController.hasArrived() ||
+                    isDizzyActive ||
+                    bounceAnimatable.isRunning
+                frameRateController.setAnimating(isCurrentlyAnimating, currentTimeMs)
 
+                // ── EyeState 합성 (glowIntensity를 프로필에서) ──
                 eyeState = EyeState(
                     expression = emotionState.expression.copy(
                         leftEyeScale = emotionState.expression.leftEyeScale * eyeScale,
@@ -359,13 +417,19 @@ fun RobotEyeScreen() {
                     gazeX = gazeController.currentX,
                     gazeY = gazeController.currentY,
                     blinkProgress = blinkProgress,
-                    glowIntensity = 1.0f,
+                    glowIntensity = profile.glowIntensity,
                     glowColor = emotionState.glowColor,
                     specialEffect = currentSpecialEffect,
                     isInteracting = false,
-                    bounceOffsetY = bounceAnimatable.value,
+                    bounceOffsetY = if (animLevel == AnimationLevel.FULL) bounceAnimatable.value else 0f,
                     dizzyRotation = dizzyRotation
                 )
+            }
+
+            // ── 프레임 레이트 제어 ──
+            val delayMs = frameRateController.getDelayMs()
+            if (delayMs > 0L) {
+                delay(delayMs)
             }
         }
     }
@@ -383,20 +447,26 @@ fun RobotEyeScreen() {
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            // 크라운 입력 연결
             .focusRequester(focusRequester)
             .watchAiboCrownInput { scrollPixels ->
-                // 크라운 회전 → 눈 크기 스케일 변화
                 val newScale = eyeScale + scrollPixels * CROWN_SCALE_SENSITIVITY
                 eyeScale = newScale.coerceIn(MIN_EYE_SCALE, MAX_EYE_SCALE)
                 WatchAiboLogger.d(TAG, "크라운 스케일 변경: ${"%.2f".format(eyeScale)}")
             }
             .focusable()
-            // 터치 입력 연결 (탭만 소비, 스와이프는 시스템 전달)
             .watchAiboTouchInput(touchHandler)
     ) {
-        // EyeRenderer에 합성된 EyeState 전달
-        EyeRenderer(eyeState = eyeState)
+        if (isAmbient) {
+            // Ambient 모드: 저전력 윤곽선 렌더러
+            AmbientEyeRenderer(
+                eyeState = eyeState,
+                burnInOffset = burnInOffset,
+                isLowBitAmbient = isLowBitAmbient
+            )
+        } else {
+            // Interactive 모드: 풀 네온 글로우 렌더러
+            EyeRenderer(eyeState = eyeState)
+        }
     }
 }
 

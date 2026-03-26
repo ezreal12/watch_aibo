@@ -62,7 +62,9 @@ dependencies {
     implementation("androidx.wear.compose:compose-navigation:1.4.1")
 
     // Wear OS Core
-    implementation("androidx.wear:wear:1.3.0")
+    implementation("androidx.wear:wear:1.4.0")
+    implementation("androidx.wear:wear-ongoing:1.1.0")
+    implementation("com.google.android.horologist:horologist-compose-layout:0.6.20")
 
     // Lifecycle
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")

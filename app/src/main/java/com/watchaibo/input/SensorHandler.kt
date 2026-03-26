@@ -11,6 +11,7 @@ import android.os.BatteryManager
 import android.os.Build
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
+import com.watchaibo.power.SensorPolicy
 import com.watchaibo.util.WatchAiboLogger
 
 /**
@@ -29,6 +30,9 @@ interface SensorEventListener {
 
     /** 배터리 레벨 변경 (0~100) */
     fun onBatteryLevelChanged(level: Int)
+
+    /** 충전 상태 변경 */
+    fun onChargingStateChanged(isCharging: Boolean)
 }
 
 /**
@@ -128,10 +132,21 @@ class SensorHandler(
     /** 가속도계 이벤트 카운터 (로깅 간격 제어용) */
     private var tiltEventCount: Int = 0
 
+    // ── 충전 상태 ──
+
+    /** 현재 충전 중 여부 */
+    private var isCurrentlyCharging: Boolean = false
+
     // ── 실행 상태 ──
 
     /** 센서 등록 상태 */
     private var isRunning: Boolean = false
+
+    /** 가속도계 등록 여부 */
+    private var isAccelRegistered: Boolean = false
+
+    /** 걸음 감지기 등록 여부 */
+    private var isStepRegistered: Boolean = false
 
     // ── 센서 리스너 ──
 
@@ -208,6 +223,19 @@ class SensorHandler(
                         WatchAiboLogger.e(TAG, "onBatteryLevelChanged 콜백 오류", e)
                     }
                 }
+
+                // 충전 상태 변경 감지
+                val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+                val newIsCharging = plugged != 0
+                if (newIsCharging != isCurrentlyCharging) {
+                    isCurrentlyCharging = newIsCharging
+                    WatchAiboLogger.sensor("배터리", "충전 상태: ${if (newIsCharging) "충전 중" else "방전 중"}")
+                    try {
+                        listener.onChargingStateChanged(newIsCharging)
+                    } catch (e: Exception) {
+                        WatchAiboLogger.e(TAG, "onChargingStateChanged 콜백 오류", e)
+                    }
+                }
             } catch (e: Exception) {
                 WatchAiboLogger.e(TAG, "배터리 상태 처리 오류", e)
             }
@@ -232,34 +260,10 @@ class SensorHandler(
         isRunning = true
 
         // 가속도계 등록
-        accelerometer?.let { sensor ->
-            val registered = sensorManager?.registerListener(
-                accelerometerListener,
-                sensor,
-                ACCELEROMETER_DELAY_US
-            ) ?: false
-
-            if (registered) {
-                WatchAiboLogger.i(TAG, "가속도계 등록 완료")
-            } else {
-                WatchAiboLogger.e(TAG, "가속도계 등록 실패")
-            }
-        }
+        registerAccelerometer()
 
         // 걸음 감지기 등록
-        stepDetector?.let { sensor ->
-            val registered = sensorManager?.registerListener(
-                stepDetectorListener,
-                sensor,
-                STEP_DETECTOR_DELAY_US
-            ) ?: false
-
-            if (registered) {
-                WatchAiboLogger.i(TAG, "걸음 감지기 등록 완료")
-            } else {
-                WatchAiboLogger.e(TAG, "걸음 감지기 등록 실패")
-            }
-        }
+        registerStepDetector()
 
         // 배터리 리시버 등록
         try {
@@ -294,19 +298,8 @@ class SensorHandler(
         isRunning = false
 
         // 센서 리스너 해제
-        try {
-            sensorManager?.unregisterListener(accelerometerListener)
-            WatchAiboLogger.i(TAG, "가속도계 해제 완료")
-        } catch (e: Exception) {
-            WatchAiboLogger.e(TAG, "가속도계 해제 오류", e)
-        }
-
-        try {
-            sensorManager?.unregisterListener(stepDetectorListener)
-            WatchAiboLogger.i(TAG, "걸음 감지기 해제 완료")
-        } catch (e: Exception) {
-            WatchAiboLogger.e(TAG, "걸음 감지기 해제 오류", e)
-        }
+        unregisterAccelerometer()
+        unregisterStepDetector()
 
         // 배터리 리시버 해제
         try {
@@ -324,6 +317,115 @@ class SensorHandler(
      * 현재 센서 핸들러가 실행 중인지 반환한다.
      */
     fun isActive(): Boolean = isRunning
+
+    /**
+     * 센서 정책을 적용한다.
+     * 배터리 레벨에 따라 불필요한 센서를 해제하여 전력을 절약한다.
+     */
+    fun applySensorPolicy(policy: SensorPolicy) {
+        if (!isRunning) return
+
+        WatchAiboLogger.i(TAG, "센서 정책 적용: $policy")
+
+        when (policy) {
+            SensorPolicy.ALL -> {
+                // 모든 센서 활성 (이미 등록되지 않은 것만 등록)
+                registerAccelerometer()
+                registerStepDetector()
+            }
+            SensorPolicy.NO_STEP -> {
+                // 걸음 센서만 비활성
+                registerAccelerometer()
+                unregisterStepDetector()
+            }
+            SensorPolicy.ACCEL_ONLY -> {
+                // 가속도계만
+                registerAccelerometer()
+                unregisterStepDetector()
+            }
+            SensorPolicy.NONE -> {
+                // 모두 비활성
+                unregisterAccelerometer()
+                unregisterStepDetector()
+            }
+        }
+    }
+
+    // ── 센서 개별 등록/해제 ──
+
+    /**
+     * 가속도계를 등록한다. 이미 등록된 경우 무시한다.
+     */
+    private fun registerAccelerometer() {
+        if (isAccelRegistered) return
+
+        accelerometer?.let { sensor ->
+            val registered = sensorManager?.registerListener(
+                accelerometerListener,
+                sensor,
+                ACCELEROMETER_DELAY_US
+            ) ?: false
+
+            if (registered) {
+                isAccelRegistered = true
+                WatchAiboLogger.i(TAG, "가속도계 등록 완료")
+            } else {
+                WatchAiboLogger.e(TAG, "가속도계 등록 실패")
+            }
+        }
+    }
+
+    /**
+     * 가속도계를 해제한다. 등록되지 않은 경우 무시한다.
+     */
+    private fun unregisterAccelerometer() {
+        if (!isAccelRegistered) return
+
+        try {
+            sensorManager?.unregisterListener(accelerometerListener)
+            isAccelRegistered = false
+            WatchAiboLogger.i(TAG, "가속도계 해제 완료")
+        } catch (e: Exception) {
+            WatchAiboLogger.e(TAG, "가속도계 해제 오류", e)
+        }
+    }
+
+    /**
+     * 걸음 감지기를 등록한다. 이미 등록된 경우 무시한다.
+     */
+    private fun registerStepDetector() {
+        if (isStepRegistered) return
+
+        stepDetector?.let { sensor ->
+            val registered = sensorManager?.registerListener(
+                stepDetectorListener,
+                sensor,
+                STEP_DETECTOR_DELAY_US
+            ) ?: false
+
+            if (registered) {
+                isStepRegistered = true
+                WatchAiboLogger.i(TAG, "걸음 감지기 등록 완료")
+            } else {
+                WatchAiboLogger.e(TAG, "걸음 감지기 등록 실패")
+            }
+        }
+    }
+
+    /**
+     * 걸음 감지기를 해제한다. 등록되지 않은 경우 무시한다.
+     */
+    private fun unregisterStepDetector() {
+        if (!isStepRegistered) return
+
+        try {
+            sensorManager?.unregisterListener(stepDetectorListener)
+            isStepRegistered = false
+            WatchAiboLogger.i(TAG, "걸음 감지기 해제 완료")
+        } catch (e: Exception) {
+            WatchAiboLogger.e(TAG, "걸음 감지기 해제 오류", e)
+        }
+    }
 
     // ── 내부 메서드 ──
 
@@ -418,6 +520,7 @@ class SensorHandler(
         lastWristRaiseTime = 0L
         lastBatteryLevel = -1
         tiltEventCount = 0
+        isCurrentlyCharging = false
         WatchAiboLogger.d(TAG, "필터 상태 초기화")
     }
 }
