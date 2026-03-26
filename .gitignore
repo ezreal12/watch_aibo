@@ -27,6 +27,9 @@ Thumbs.db
 # Claude Code
 .claude/
 
+# Serena
+.serena/
+
 # Test evidence (screenshots - binary files)
 docs/test-evidence/*.png
 
