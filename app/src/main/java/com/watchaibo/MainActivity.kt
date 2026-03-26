@@ -1,6 +1,7 @@
 package com.watchaibo
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WatchAiboLogger.i(TAG, "onCreate - Watch Aibo 시작")
 
+        // 화면 꺼짐 방지 - 커스텀 런처이므로 Ambient 모드 대신 FLAG_KEEP_SCREEN_ON 사용
+        // (Wear OS에서 Ambient/AOD 진입 시 시스템 워치 페이스가 우리 앱을 덮으므로,
+        //  화면을 항상 켜둬서 눈이 항상 보이도록 함. 배터리 절약은 동적 FPS/센서 정책으로 대응)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WatchAiboLogger.d(TAG, "FLAG_KEEP_SCREEN_ON 설정 (Ambient 대신 상시 화면 유지)")
+
         ambientObserver = AmbientLifecycleObserver(this, ambientCallback)
         lifecycle.addObserver(ambientObserver)
         WatchAiboLogger.d(TAG, "AmbientLifecycleObserver 등록 완료")
@@ -70,6 +77,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         WatchAiboLogger.i(TAG, "onDestroy - Watch Aibo 종료")
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         lifecycle.removeObserver(ambientObserver)
         super.onDestroy()
     }
