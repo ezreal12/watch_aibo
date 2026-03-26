@@ -575,32 +575,43 @@ subagent-driven-development (단계별 순차)
 2. **무선 디버깅 자동 꺼짐 (알려진 버그)**
    - Google Issue Tracker #270105913에 보고된 알려진 버그
    - 세션 중 랜덤하게 꺼짐 (수초~수분 이내)
-   - 블루투스 우선 정책으로 Wi-Fi가 자주 끊겨서 더 심함
+   - 블루투스 COMPANION_PROXY가 Wi-Fi를 끄면서 더 심함
 
-3. **Wi-Fi 연결 조건**
-   - 블루투스가 켜져 있으면 Wi-Fi 자동 비활성화 (Wear OS 배터리 정책)
+3. **🔴🔴 Wi-Fi 끊김 근본 원인: COMPANION_PROXY (2026-03-26 확인)**
+   - **블루투스가 켜져 있으면** Wear OS가 폰과 COMPANION_PROXY(BT 프록시)로 연결됨
+   - 이 프록시가 INTERNET capability를 제공 → 시스템이 "Wi-Fi 불필요" 판단 → **Wi-Fi 자동 끔**
+   - **워치 Quick Settings에서 BT를 꺼도 Companion 서비스가 자동으로 다시 켬!**
+   - **반드시 ADB로 `svc bluetooth disable`을 실행해야 BT가 완전히 꺼짐**
+   - `auto_wifi`, `wifi_sleep_policy` 등 설정을 바꿔도 **BT가 켜져 있으면 무의미**
    - **5GHz Wi-Fi 미지원** (2.4GHz만)
-   - 충전 중에는 Wi-Fi 강제 활성화
 
 ### 🟢 APK 설치 절차 (빠르게 수행해야 함!)
 
 ```
 === 워치 준비 (사용자) ===
 Step 1: 워치를 충전기 위에 올려놓기
-Step 2: 블루투스 끄기 (설정 → 연결 → 블루투스 OFF)
-Step 3: 개발자 옵션 → "충전 중 화면 켜진 상태 유지(Stay awake)" 켜기
-Step 4: 개발자 옵션 → 무선 디버깅 켜기
-Step 5: "페어링 코드로 기기 페어링" 탭 → 6자리 코드 + 페어링 IP:포트 확인
+Step 2: 개발자 옵션 → "충전 중 화면 켜진 상태 유지(Stay awake)" 켜기
+Step 3: 개발자 옵션 → 무선 디버깅 켜기
+Step 4: "페어링 코드로 기기 페어링" 탭 → 6자리 코드 + 페어링 IP:포트 확인
 
 === ADB 연결 (Claude) - 즉시 실행! ===
-Step 6: adb pair <페어링IP>:<페어링포트> <6자리코드>
-Step 7: adb connect <연결IP>:<연결포트>    ← 무선 디버깅 메인 화면의 포트
-Step 8: adb -s <DEVICE> tcpip 5555         ← 🔴 핵심! 고정 포트 전환
-Step 9: adb connect <IP>:5555              ← 고정 포트로 재연결
+Step 5: adb pair <페어링IP>:<페어링포트> <6자리코드>
+Step 6: adb connect <연결IP>:<연결포트>    ← 무선 디버깅 메인 화면의 포트
+Step 7: adb -s <DEVICE> tcpip 5555         ← 🔴 핵심! 고정 포트 전환
+Step 8: adb connect <IP>:5555              ← 고정 포트로 재연결
+
+=== 🔴 Wi-Fi 안정화 (tcpip 전환 직후 반드시 실행!) ===
+Step 9:  adb -s <IP>:5555 shell svc bluetooth disable
+Step 10: adb -s <IP>:5555 shell settings put global bluetooth_on 0
+Step 11: adb -s <IP>:5555 shell svc wifi enable
+Step 12: adb -s <IP>:5555 shell settings put global auto_wifi 0
+Step 13: adb -s <IP>:5555 shell settings put global wifi_power_save 0
+Step 14: adb -s <IP>:5555 shell settings put global wifi_sleep_policy 2
+  ※ Step 9-10이 가장 중요! BT를 끄지 않으면 COMPANION_PROXY가 Wi-Fi를 끔
 
 === APK 설치 ===
-Step 10: adb -s <IP>:5555 push app.apk /data/local/tmp/
-Step 11: adb -s <IP>:5555 shell pm install -r /data/local/tmp/app.apk
+Step 15: adb -s <IP>:5555 push app.apk /data/local/tmp/
+Step 16: adb -s <IP>:5555 shell pm install -r /data/local/tmp/app.apk
 ```
 
 ### 🔴 `adb tcpip 5555` 가 핵심인 이유
@@ -611,8 +622,9 @@ Step 11: adb -s <IP>:5555 shell pm install -r /data/local/tmp/app.apk
 
 **⚠️ 단, tcpip 5555는 ADB 데몬 포트만 열 뿐 Wi-Fi 자체를 유지하지 않음.**
 Wi-Fi가 꺼지면 TCP 연결도 끊기므로, 반드시 아래 조건을 충족해야 함:
-- 충전기 위에 올려놓기 (Wi-Fi 항상 유지)
-- 블루투스 OFF (Wi-Fi 강제 활성화)
+- 충전기 위에 올려놓기
+- **🔴 ADB로 `svc bluetooth disable` 실행 (Quick Settings에서 끄는 것만으로는 불충분!)**
+- ADB로 Wi-Fi 절전 설정 전부 비활성화 (위 Step 9-14 참조)
 - "충전 중 화면 켜진 상태 유지(Stay awake)" ON
 
 ### 🟢🟢🟢 keepalive 스크립트 (필수 실행!)
