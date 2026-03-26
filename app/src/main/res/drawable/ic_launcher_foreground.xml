@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 두 눈 (시안 네온 색상) -->
+    <path
+        android:fillColor="#FF00FFFF"
+        android:pathData="M36,54 C36,48 42,44 46,44 C50,44 56,48 56,54 C56,60 50,64 46,64 C42,64 36,60 36,54 Z"/>
+    <path
+        android:fillColor="#FF00FFFF"
+        android:pathData="M52,54 C52,48 58,44 62,44 C66,44 72,48 72,54 C72,60 66,64 62,64 C58,64 52,60 52,54 Z"/>
+</vector>
