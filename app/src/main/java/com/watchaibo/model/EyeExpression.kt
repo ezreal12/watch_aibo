@@ -1,7 +1,8 @@
 package com.watchaibo.model
 
 /**
- * 로봇 눈의 시각적 파라미터.
+ * 로봇 눈의 시각적 파라미터 (Cozmo/Vector 스타일).
+ * 동공 없이 눈의 크기, 높이, 간격, 각도, 위치만으로 감정을 표현한다.
  * 모든 값은 화면 크기 대비 비율(0.0~1.0)로 정규화되어 있다.
  * 이를 통해 다양한 해상도에서 일관된 렌더링이 가능하다.
  */
@@ -14,12 +15,6 @@ data class EyeExpression(
     val eyeOpenness: Float = 1.0f,
     /** 모서리 둥글기 (0=직각, 0.5=완전 원형) */
     val cornerRadius: Float = 0.35f,
-    /** 동공 크기 (눈 크기 대비 비율) */
-    val pupilSize: Float = 0.18f,
-    /** 동공 X 오프셋 (-1.0~1.0, 시선 방향) */
-    val pupilOffsetX: Float = 0f,
-    /** 동공 Y 오프셋 (-1.0~1.0, 시선 방향) */
-    val pupilOffsetY: Float = 0f,
     /** 왼쪽 눈 스케일 (비대칭 표현용) */
     val leftEyeScale: Float = 1.0f,
     /** 오른쪽 눈 스케일 (비대칭 표현용) */
@@ -32,37 +27,44 @@ data class EyeExpression(
     companion object {
         val NEUTRAL = EyeExpression()
 
+        /** 행복: 눈이 아래쪽 아치형 (높이 감소 + cornerRadius 증가 + 약간 위로) */
         val HAPPY = EyeExpression(
-            eyeHeight = 0.20f,
-            cornerRadius = 0.5f,
-            eyeOpenness = 0.7f
-        )
-
-        val ANGRY = EyeExpression(
             eyeHeight = 0.18f,
-            cornerRadius = 0.1f,
+            cornerRadius = 0.5f,
+            eyeOpenness = 0.65f,
+            verticalOffset = -0.01f
+        )
+
+        /** 화남: 위쪽이 좁아지는 사다리꼴 느낌 (cornerRadius 작게 + 약간 아래로) */
+        val ANGRY = EyeExpression(
+            eyeHeight = 0.16f,
+            cornerRadius = 0.08f,
             eyeWidth = 0.28f,
-            verticalOffset = -0.02f
+            verticalOffset = 0.02f
         )
 
+        /** 슬픔: 약간 작고 아래로 처진 느낌 */
         val SAD = EyeExpression(
-            eyeHeight = 0.35f,
-            eyeWidth = 0.22f,
-            cornerRadius = 0.2f,
-            eyeOpenness = 0.6f
+            eyeHeight = 0.28f,
+            eyeWidth = 0.20f,
+            cornerRadius = 0.25f,
+            eyeOpenness = 0.55f,
+            verticalOffset = 0.03f
         )
 
+        /** 놀람: 크고 둥글게 (크기 증가 + cornerRadius 증가) */
         val SURPRISED = EyeExpression(
-            eyeWidth = 0.30f,
-            eyeHeight = 0.36f,
-            cornerRadius = 0.45f,
-            pupilSize = 0.12f
+            eyeWidth = 0.32f,
+            eyeHeight = 0.38f,
+            cornerRadius = 0.48f
         )
 
+        /** 졸림: 매우 납작하게 (높이 크게 감소) */
         val SLEEPY = EyeExpression(
-            eyeHeight = 0.12f,
-            eyeOpenness = 0.3f,
-            cornerRadius = 0.4f
+            eyeHeight = 0.08f,
+            eyeOpenness = 0.25f,
+            cornerRadius = 0.45f,
+            verticalOffset = 0.02f
         )
 
         val LOVE = EyeExpression(
@@ -101,7 +103,13 @@ data class EyeExpression(
             Emotion.DIZZY -> DIZZY
             Emotion.DEAD -> DEAD
             Emotion.STAR -> STAR
-            Emotion.CURIOUS -> NEUTRAL.copy(eyeWidth = 0.27f, eyeHeight = 0.33f, pupilSize = 0.14f)
+            /** 호기심: 한쪽 눈이 약간 더 큰 비대칭 */
+            Emotion.CURIOUS -> NEUTRAL.copy(
+                eyeWidth = 0.27f,
+                eyeHeight = 0.33f,
+                leftEyeScale = 1.1f,
+                rightEyeScale = 0.9f
+            )
         }
     }
 }
@@ -114,9 +122,6 @@ fun lerpExpression(from: EyeExpression, to: EyeExpression, t: Float): EyeExpress
         eyeHeight = lerp(from.eyeHeight, to.eyeHeight, s),
         eyeOpenness = lerp(from.eyeOpenness, to.eyeOpenness, s),
         cornerRadius = lerp(from.cornerRadius, to.cornerRadius, s),
-        pupilSize = lerp(from.pupilSize, to.pupilSize, s),
-        pupilOffsetX = lerp(from.pupilOffsetX, to.pupilOffsetX, s),
-        pupilOffsetY = lerp(from.pupilOffsetY, to.pupilOffsetY, s),
         leftEyeScale = lerp(from.leftEyeScale, to.leftEyeScale, s),
         rightEyeScale = lerp(from.rightEyeScale, to.rightEyeScale, s),
         eyeSpacing = lerp(from.eyeSpacing, to.eyeSpacing, s),

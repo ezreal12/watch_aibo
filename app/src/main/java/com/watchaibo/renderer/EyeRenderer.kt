@@ -26,9 +26,7 @@ import com.watchaibo.util.WatchAiboLogger
 
 private const val TAG = "EyeRenderer"
 private const val DEFAULT_GLOW_BLUR_RADIUS = 28f   // 글로우 블러 기본 반경 (px)
-private const val PUPIL_MAX_TRAVEL_RATIO = 0.25f    // 동공 최대 이동 범위 (눈 너비 대비)
-private const val HIGHLIGHT_SIZE_RATIO = 0.3f       // 하이라이트 크기 (동공 대비)
-private const val HIGHLIGHT_OFFSET_RATIO = -0.25f   // 하이라이트 오프셋 (동공 대비)
+private const val GAZE_TRAVEL_RATIO = 0.18f         // 시선에 따른 눈 전체 이동 범위 (눈 크기 대비)
 private const val DEAD_X_STROKE_RATIO = 0.06f       // DEAD_EYES X 선 두께 (눈 너비 대비)
 private const val STAR_POINTS = 5                   // 별 꼭짓점 개수
 private const val STAR_INNER_RATIO = 0.4f           // 별 안쪽 반지름 비율
@@ -36,14 +34,13 @@ private const val STAR_INNER_RATIO = 0.4f           // 별 안쪽 반지름 비�
 /**
  * EyeState를 입력받아 두 눈을 Canvas에 렌더링하는 Composable.
  *
- * 렌더링 순서:
+ * 렌더링 순서 (Cozmo/Vector 스타일 - 동공 없음):
  * 1. 배경 검정
  * 2. 원형 클리핑 (Wear OS 원형 디스플레이)
- * 3. 글로우 레이어 (blur된 눈 형태)
- * 4. 눈 본체 (RoundRect)
- * 5. 동공 (검정 원)
- * 6. 하이라이트 (흰 반짝임 점)
- * 7. 특수 이펙트 오버레이
+ * 3. 시선(gazeX, gazeY)에 따른 눈 위치 오프셋 계산
+ * 4. 글로우 레이어 (blur된 눈 형태)
+ * 5. 눈 본체 (RoundRect, 단색)
+ * 6. 특수 이펙트 오버레이
  */
 @Composable
 fun EyeRenderer(eyeState: EyeState) {
@@ -219,13 +216,20 @@ private fun DrawScope.renderSingleEye(
     // 모서리 둥글기 계산
     val cornerRadiusPx = expr.cornerRadius * minOf(eyeWidth, eyeHeight)
 
-    // RoundRect 좌표 계산
-    val left = eyeCenterX - eyeWidth / 2f
-    val top = eyeCenterY - eyeHeight / 2f
-    val right = eyeCenterX + eyeWidth / 2f
-    val bottom = eyeCenterY + eyeHeight / 2f
+    // --- 3. 시선에 따른 눈 전체 위치 오프셋 (Cozmo/Vector 스타일) ---
+    // 동공 대신 눈 RoundRect 자체를 gazeX, gazeY 방향으로 미세하게 이동
+    val gazeOffsetX = eyeState.gazeX * eyeWidth * GAZE_TRAVEL_RATIO
+    val gazeOffsetY = eyeState.gazeY * eyeHeight * GAZE_TRAVEL_RATIO
+    val gazeAdjustedCenterX = eyeCenterX + gazeOffsetX
+    val gazeAdjustedCenterY = eyeCenterY + gazeOffsetY
 
-    // --- 3. 글로우 레이어 ---
+    // RoundRect 좌표 계산 (시선 오프셋 적용)
+    val left = gazeAdjustedCenterX - eyeWidth / 2f
+    val top = gazeAdjustedCenterY - eyeHeight / 2f
+    val right = gazeAdjustedCenterX + eyeWidth / 2f
+    val bottom = gazeAdjustedCenterY + eyeHeight / 2f
+
+    // --- 4. 글로우 레이어 ---
     if (eyeState.glowIntensity > 0f) {
         drawContext.canvas.nativeCanvas.drawRoundRect(
             left, top, right, bottom,
@@ -234,7 +238,7 @@ private fun DrawScope.renderSingleEye(
         )
     }
 
-    // --- 4. 눈 본체 (RoundRect) ---
+    // --- 5. 눈 본체 (RoundRect, 단색 - 동공 없음) ---
     drawRoundRect(
         color = eyeState.glowColor,
         topLeft = Offset(left, top),
@@ -242,103 +246,16 @@ private fun DrawScope.renderSingleEye(
         cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx)
     )
 
-    // --- 5. 동공 ---
-    if (eyeState.blinkProgress < 0.9f) {
-        renderPupil(
-            eyeState = eyeState,
-            eyeCenterX = eyeCenterX,
-            eyeCenterY = eyeCenterY,
-            eyeWidth = eyeWidth,
-            eyeHeight = eyeHeight
-        )
-    }
-
-    // --- 6. 하이라이트 (흰 반짝임 점) ---
-    if (eyeState.blinkProgress < 0.8f) {
-        renderHighlight(
-            eyeCenterX = eyeCenterX,
-            eyeCenterY = eyeCenterY,
-            eyeWidth = eyeWidth,
-            eyeHeight = eyeHeight,
-            pupilSize = expr.pupilSize
-        )
-    }
-
-    // --- 7. STAR_EYES 오버레이 ---
+    // --- 6. STAR_EYES 오버레이 ---
     if (effect == SpecialEffect.STAR_EYES) {
         renderStarOverlay(
-            eyeCenterX = eyeCenterX,
-            eyeCenterY = eyeCenterY,
+            eyeCenterX = gazeAdjustedCenterX,
+            eyeCenterY = gazeAdjustedCenterY,
             eyeWidth = eyeWidth,
             eyeHeight = eyeHeight,
             glowColor = eyeState.glowColor
         )
     }
-}
-
-/** 눈 안에 검정 동공 원을 그린다. 시선(gazeX, gazeY)에 따라 동공 위치가 이동한다. */
-private fun DrawScope.renderPupil(
-    eyeState: EyeState,
-    eyeCenterX: Float,
-    eyeCenterY: Float,
-    eyeWidth: Float,
-    eyeHeight: Float
-) {
-    val expr = eyeState.expression
-    val pupilRadius = expr.pupilSize * minOf(eyeWidth, eyeHeight)
-
-    // 시선 + expression 오프셋 결합
-    val gazeOffsetX = (eyeState.gazeX + expr.pupilOffsetX) * eyeWidth * PUPIL_MAX_TRAVEL_RATIO
-    val gazeOffsetY = (eyeState.gazeY + expr.pupilOffsetY) * eyeHeight * PUPIL_MAX_TRAVEL_RATIO
-
-    // 동공 중심
-    val pupilCx = eyeCenterX + gazeOffsetX
-    val pupilCy = eyeCenterY + gazeOffsetY
-
-    // 동공 외곽 (진한 네이비 - 부드러운 느낌)
-    drawCircle(
-        color = Color(0xFF1A1A2E),
-        radius = pupilRadius,
-        center = Offset(pupilCx, pupilCy)
-    )
-
-    // 동공 내부 (더 진한 코어 - 깊이감)
-    drawCircle(
-        color = Color(0xFF0D0D1A),
-        radius = pupilRadius * 0.55f,
-        center = Offset(pupilCx, pupilCy)
-    )
-}
-
-/** 동공 영역에 작은 흰 반짝임 점을 그려 생동감을 더한다. */
-private fun DrawScope.renderHighlight(
-    eyeCenterX: Float,
-    eyeCenterY: Float,
-    eyeWidth: Float,
-    eyeHeight: Float,
-    pupilSize: Float
-) {
-    val pupilRadius = pupilSize * minOf(eyeWidth, eyeHeight)
-    val highlightRadius = pupilRadius * HIGHLIGHT_SIZE_RATIO
-    val offsetX = pupilRadius * HIGHLIGHT_OFFSET_RATIO
-    val offsetY = pupilRadius * HIGHLIGHT_OFFSET_RATIO
-
-    // 메인 하이라이트 (큰 점)
-    drawCircle(
-        color = Color.White.copy(alpha = 0.9f),
-        radius = highlightRadius,
-        center = Offset(eyeCenterX + offsetX, eyeCenterY + offsetY)
-    )
-
-    // 서브 하이라이트 (작은 점, 반대편)
-    drawCircle(
-        color = Color.White.copy(alpha = 0.5f),
-        radius = highlightRadius * 0.5f,
-        center = Offset(
-            eyeCenterX - offsetX * 0.8f,
-            eyeCenterY - offsetY * 0.6f
-        )
-    )
 }
 
 /** 눈 대신 하트 모양을 Path로 그린다. */
