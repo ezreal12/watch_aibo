@@ -134,7 +134,6 @@ class PowerProfileManager {
 
     private fun determineProfile(): PowerProfile {
         if (isCharging) {
-            WatchAiboLogger.d(TAG, "충전 중 → 풀 파워 프로필")
             return FULL_POWER
         }
 

@@ -143,6 +143,7 @@ class BlinkController(
      */
     fun setBlinkSpeed(speed: Float) {
         val clampedSpeed = speed.coerceIn(0.1f, 5.0f)
+        if (clampedSpeed == speedMultiplier) return
         WatchAiboLogger.i(TAG, "깜빡임 속도 변경: $speedMultiplier → $clampedSpeed")
         speedMultiplier = clampedSpeed
 

@@ -192,6 +192,7 @@ class GazeController(
      */
     fun setSpeed(speed: Float) {
         val clampedSpeed = speed.coerceIn(0.1f, 5.0f)
+        if (clampedSpeed == speedMultiplier) return
         WatchAiboLogger.i(TAG, "시선 속도 변경: $speedMultiplier → $clampedSpeed (lerpSpeed: $lerpSpeed)")
         speedMultiplier = clampedSpeed
     }
@@ -202,7 +203,9 @@ class GazeController(
      * @param speed 보간 속도 (0.01~0.5, 클수록 빠르게 도달)
      */
     fun setLerpSpeed(speed: Float) {
-        lerpSpeed = speed.coerceIn(0.01f, 0.5f)
+        val clamped = speed.coerceIn(0.01f, 0.5f)
+        if (clamped == lerpSpeed) return
+        lerpSpeed = clamped
         WatchAiboLogger.d(TAG, "LERP 속도 설정: $lerpSpeed")
     }
 
