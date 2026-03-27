@@ -159,7 +159,7 @@ class SensorHandler(
     private var currentMagnitudeSum = 0f
     private var currentMagnitudeCount = 0
     private var isAccelIdle = false
-    private val ACCEL_IDLE_VARIANCE_THRESHOLD = 0.5f   // 착용 판정 전용 (표정 무관)
+    private val ACCEL_IDLE_VARIANCE_THRESHOLD = 1.0f   // 착용 판정 전용 (표정 무관)
     private val ACCEL_SAMPLE_INTERVAL_MS = 1000L
 
     private var offBodyWearing = true              // Off-Body IR 센서 최신 값
