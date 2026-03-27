@@ -255,6 +255,9 @@ class EmotionEngine(
             trigger = trigger
         )
 
+        // 이전 감정의 전환 속도를 먼저 캡처 (currentEmotion 변경 전)
+        val outTransitionMs = currentEmotion.transitionOutMs
+
         previousEmotion = currentEmotion
         previousExpression = getCurrentInterpolatedExpression()
         previousGlowColor = getCurrentInterpolatedColor()
@@ -266,8 +269,8 @@ class EmotionEngine(
         targetExpression = EyeExpression.fromEmotion(emotion)
         targetGlowColor = emotion.glowColor
 
-        // 현재 감정에서 나가는 전환 속도 적용
-        transitionDurationMs = currentEmotion.transitionOutMs
+        // 이전 감정에서 나가는 전환 속도 적용
+        transitionDurationMs = outTransitionMs
             .coerceIn(MIN_TRANSITION_DURATION_MS, MAX_TRANSITION_DURATION_MS)
 
         isTransitioning = true
