@@ -151,16 +151,25 @@ class SensorHandler(
     private var tiltEventCount: Int = 0
     private var isCurrentlyCharging: Boolean = false
 
-    // ── 가속도계 분산 기반 미착용 추정 ──
-    private val accelMagnitudeBuffer = FloatArray(60) // 1초 간격, 60초 윈도우
+    // ── 3센서 융합 착용 판정 (Off-Body + AccelIdle + HR) ──
+    private val accelMagnitudeBuffer = FloatArray(60)
     private var accelBufferIndex = 0
     private var accelBufferFilled = false
     private var lastAccelSampleTimeMs = 0L
     private var currentMagnitudeSum = 0f
     private var currentMagnitudeCount = 0
     private var isAccelIdle = false
-    private val ACCEL_IDLE_VARIANCE_THRESHOLD = 0.1f
+    private val ACCEL_IDLE_VARIANCE_THRESHOLD = 0.5f   // 착용 판정 전용 (표정 무관)
     private val ACCEL_SAMPLE_INTERVAL_MS = 1000L
+
+    private var offBodyWearing = true              // Off-Body IR 센서 최신 값
+    private var hrDetected = false                 // 심박수 감지 여부 (bpm > 0)
+    private var lastHrTimeMs = 0L                  // 마지막 HR 감지 시각
+    private val HR_TIMEOUT_MS = 30_000L            // HR 30초 미수신 시 미감지로 전환
+
+    private var fusedWearing = true                // 융합 판정 결과
+    private var notWearingSinceMs = 0L             // "미착용" 연속 시작 시각 (0=착용 중)
+    private val WEARING_HYSTERESIS_MS = 30_000L    // 미착용 30초 유지 후 블랙스크린
 
     // ── 실행/등록 상태 ──
     private var isRunning: Boolean = false
@@ -213,13 +222,18 @@ class SensorHandler(
         }
     }
 
-    /** 심박수: BPM > 0 일 때만 콜백 */
+    /** 심박수: BPM > 0 일 때만 콜백 + 착용 판정 입력 */
     private val heartRateListener = object : android.hardware.SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
             if (event == null || event.sensor.type != Sensor.TYPE_HEART_RATE) return
             try {
                 val bpm = event.values[0]
-                if (bpm > 0f) listener.onHeartRateChanged(bpm, event.accuracy)
+                if (bpm > 0f) {
+                    listener.onHeartRateChanged(bpm, event.accuracy)
+                    hrDetected = true
+                    lastHrTimeMs = SystemClock.uptimeMillis()
+                    updateWearingEstimate()
+                }
             } catch (e: Exception) { WatchAiboLogger.e(TAG, "심박수 이벤트 처리 오류", e) }
         }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
@@ -227,12 +241,14 @@ class SensorHandler(
         }
     }
 
-    /** Off-Body: 1.0=착용 중, 0.0=벗음 */
+    /** Off-Body: 1.0=착용 중, 0.0=벗음 → 내부 상태만 업데이트 (융합 판정에서 사용) */
     private val offBodyListener = object : android.hardware.SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
             if (event == null || event.sensor.type != Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT) return
-            try { listener.onWearingStateChanged(event.values[0] == 1.0f) }
-            catch (e: Exception) { WatchAiboLogger.e(TAG, "Off-Body 이벤트 처리 오류", e) }
+            try {
+                offBodyWearing = event.values[0] == 1.0f
+                updateWearingEstimate()
+            } catch (e: Exception) { WatchAiboLogger.e(TAG, "Off-Body 이벤트 처리 오류", e) }
         }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
@@ -554,10 +570,10 @@ class SensorHandler(
         }
     }
 
-    /** 가속도계 분산 기반 미착용(정지) 상태 판정 */
+    /** 가속도계 분산 기반 미착용(정지) 상태 판정 → 내부 상태만 업데이트 */
     private fun checkAccelIdle() {
         val count = if (accelBufferFilled) accelMagnitudeBuffer.size else accelBufferIndex
-        if (count < 10) return  // 최소 10초 데이터 필요
+        if (count < 10) return
         var sum = 0f
         for (i in 0 until count) sum += accelMagnitudeBuffer[i]
         val mean = sum / count
@@ -568,8 +584,48 @@ class SensorHandler(
         isAccelIdle = variance < ACCEL_IDLE_VARIANCE_THRESHOLD
         if (isAccelIdle != wasIdle) {
             WatchAiboLogger.sensor("AccelIdle",
-                "분산 상태: ${if (isAccelIdle) "정지(미착용)" else "움직임(착용)"} (var=${"%.4f".format(variance)})")
-            listener.onWearingStateChanged(!isAccelIdle)
+                "분산: ${if (isAccelIdle) "정지" else "움직임"} (var=${"%.4f".format(variance)})")
+        }
+        updateWearingEstimate()
+    }
+
+    /**
+     * 3센서 융합 착용 판정 + 30초 hysteresis.
+     * isWearing = offBodyWearing OR accelActive OR hrDetected
+     * 미착용 30초 연속 유지 후에야 콜백 호출. 착용 감지 시 즉시 콜백.
+     */
+    private fun updateWearingEstimate() {
+        val now = SystemClock.uptimeMillis()
+
+        // HR 30초 미수신 시 미감지로 전환
+        if (hrDetected && (now - lastHrTimeMs) > HR_TIMEOUT_MS) {
+            hrDetected = false
+        }
+
+        val accelActive = !isAccelIdle
+        val currentEstimate = offBodyWearing || accelActive || hrDetected
+
+        if (currentEstimate) {
+            // 하나라도 "착용" → 즉시 착용 판정
+            if (!fusedWearing) {
+                fusedWearing = true
+                notWearingSinceMs = 0L
+                WatchAiboLogger.i(TAG, "착용 판정: 착용 (offBody=$offBodyWearing, accel=$accelActive, hr=$hrDetected)")
+                listener.onWearingStateChanged(true)
+            }
+            notWearingSinceMs = 0L
+        } else {
+            // 3개 모두 "미착용" → hysteresis 시작/확인
+            if (notWearingSinceMs == 0L) {
+                notWearingSinceMs = now
+                WatchAiboLogger.d(TAG, "미착용 추정 시작 (30초 대기)")
+            }
+            val elapsed = now - notWearingSinceMs
+            if (elapsed >= WEARING_HYSTERESIS_MS && fusedWearing) {
+                fusedWearing = false
+                WatchAiboLogger.i(TAG, "착용 판정: 벗음 (${elapsed / 1000}초 연속 미착용)")
+                listener.onWearingStateChanged(false)
+            }
         }
     }
 
@@ -580,6 +636,8 @@ class SensorHandler(
         accelBufferIndex = 0; accelBufferFilled = false
         lastAccelSampleTimeMs = 0L; currentMagnitudeSum = 0f
         currentMagnitudeCount = 0; isAccelIdle = false
+        offBodyWearing = true; hrDetected = false; lastHrTimeMs = 0L
+        fusedWearing = true; notWearingSinceMs = 0L
         WatchAiboLogger.d(TAG, "필터 상태 초기화")
     }
 }
