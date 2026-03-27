@@ -21,9 +21,9 @@ class IdleLifeController {
         private const val MICRO_HEIGHT_RANGE = 0.015f
 
         // ── 감정 스파크 ──
-        private const val SPARK_MIN_INTERVAL_MS = 20_000L
-        private const val SPARK_MAX_INTERVAL_MS = 45_000L
-        private const val SPARK_DURATION_MS = 1200L
+        private const val SPARK_MIN_INTERVAL_MS = 8_000L
+        private const val SPARK_MAX_INTERVAL_MS = 20_000L
+        private const val SPARK_DURATION_MS = 1800L
 
         // ── 성격 baseEmotion ──
         private const val PERSONALITY_MIN_INTERVAL_MS = 10_000L
@@ -33,7 +33,10 @@ class IdleLifeController {
         private val SPARK_EMOTIONS = listOf(
             Emotion.CURIOUS,
             Emotion.SURPRISED,
-            Emotion.HAPPY
+            Emotion.HAPPY,
+            Emotion.SAD,
+            Emotion.LOVE,
+            Emotion.STAR
         )
     }
 
@@ -56,6 +59,9 @@ class IdleLifeController {
         private set
     private var isPersonalityActive: Boolean = false
     private var personalityExpiryMs: Long = 0L
+
+    /** 심박수 기반 스파크 간격 배율 (외부에서 설정) */
+    var heartRateMultiplier: Float = 1.0f
 
     var isEnabled: Boolean = true
 
@@ -90,7 +96,7 @@ class IdleLifeController {
         if (!isCurrentlyInEmotion) {
             updateEmotionSpark(currentTimeMs)
         } else if (!isSparkActive) {
-            nextSparkTimeMs = currentTimeMs + randomRange(SPARK_MIN_INTERVAL_MS, SPARK_MAX_INTERVAL_MS)
+            nextSparkTimeMs = currentTimeMs + (randomRange(SPARK_MIN_INTERVAL_MS, SPARK_MAX_INTERVAL_MS) / heartRateMultiplier.coerceAtLeast(0.5f)).toLong()
         }
 
         // 3) 성격 baseEmotion - NEUTRAL 상태 + 스파크 비활성일 때만
@@ -162,7 +168,7 @@ class IdleLifeController {
         if (!isSparkActive) return
         if (currentTimeMs >= sparkExpiryMs) {
             isSparkActive = false
-            nextSparkTimeMs = currentTimeMs + randomRange(SPARK_MIN_INTERVAL_MS, SPARK_MAX_INTERVAL_MS)
+            nextSparkTimeMs = currentTimeMs + (randomRange(SPARK_MIN_INTERVAL_MS, SPARK_MAX_INTERVAL_MS) / heartRateMultiplier.coerceAtLeast(0.5f)).toLong()
             WatchAiboLogger.d(TAG, "감정 스파크 만료")
         }
     }
@@ -171,7 +177,7 @@ class IdleLifeController {
         if (!isPersonalityActive) return
         if (currentTimeMs >= personalityExpiryMs) {
             isPersonalityActive = false
-            nextPersonalityTimeMs = currentTimeMs + randomRange(PERSONALITY_MIN_INTERVAL_MS, PERSONALITY_MAX_INTERVAL_MS)
+            nextPersonalityTimeMs = currentTimeMs + (randomRange(PERSONALITY_MIN_INTERVAL_MS, PERSONALITY_MAX_INTERVAL_MS) / heartRateMultiplier.coerceAtLeast(0.5f)).toLong()
             WatchAiboLogger.d(TAG, "성격 감정 만료")
         }
     }
