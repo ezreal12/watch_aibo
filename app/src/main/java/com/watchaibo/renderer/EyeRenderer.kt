@@ -24,6 +24,32 @@ import com.watchaibo.util.WatchAiboLogger
 
 // 로봇 눈 Compose Canvas 렌더러 - TicWatch Pro 5 (466x466 원형 AMOLED) 전용
 
+/**
+ * 렌더링된 눈의 화면 좌표 바운딩박스.
+ * TouchHandler에서 드래그 시작점이 눈 위인지 판정하는 데 사용.
+ */
+data class EyeBounds(
+    val leftEyeRect: Rect = Rect.Zero,
+    val rightEyeRect: Rect = Rect.Zero
+) {
+    /** 주어진 화면 좌표가 어느 한쪽 눈 영역(패딩 포함) 안에 있는지 */
+    fun containsPoint(x: Float, y: Float, padding: Float = 20f): Boolean {
+        val expandedLeft = Rect(
+            leftEyeRect.left - padding,
+            leftEyeRect.top - padding,
+            leftEyeRect.right + padding,
+            leftEyeRect.bottom + padding
+        )
+        val expandedRight = Rect(
+            rightEyeRect.left - padding,
+            rightEyeRect.top - padding,
+            rightEyeRect.right + padding,
+            rightEyeRect.bottom + padding
+        )
+        return expandedLeft.contains(Offset(x, y)) || expandedRight.contains(Offset(x, y))
+    }
+}
+
 private const val TAG = "EyeRenderer"
 private const val DEFAULT_GLOW_BLUR_RADIUS = 28f   // 글로우 블러 기본 반경 (px)
 private const val GAZE_TRAVEL_RATIO = 0.18f         // 시선에 따른 눈 전체 이동 범위 (눈 크기 대비)
@@ -43,7 +69,10 @@ private const val STAR_INNER_RATIO = 0.4f           // 별 안쪽 반지름 비�
  * 6. 특수 이펙트 오버레이
  */
 @Composable
-fun EyeRenderer(eyeState: EyeState) {
+fun EyeRenderer(
+    eyeState: EyeState,
+    onEyeBoundsCalculated: ((EyeBounds) -> Unit)? = null
+) {
     // Paint 객체 캐싱 - 매 프레임 재생성 방지
     val glowPaint = remember {
         Paint().also { paint ->
@@ -110,13 +139,20 @@ fun EyeRenderer(eyeState: EyeState) {
             val dizzyAngle = if (isDizzy) eyeState.dizzyRotation else 0f
 
             // 회전 적용 (DIZZY 이펙트)
+            val bounds: EyeBounds
             if (isDizzy) {
                 rotate(degrees = dizzyAngle, pivot = Offset(centerX, centerY + bounceY)) {
                     renderBothEyes(eyeState, glowPaint, bodyPaint, centerX, centerY, bounceY, radius)
                 }
+                // DIZZY 회전 시에도 바운딩박스는 회전 전 좌표 기준으로 계산
+                bounds = calculateEyeBounds(eyeState, centerX, centerY, bounceY)
             } else {
                 renderBothEyes(eyeState, glowPaint, bodyPaint, centerX, centerY, bounceY, radius)
+                bounds = calculateEyeBounds(eyeState, centerX, centerY, bounceY)
             }
+
+            // 눈 바운딩박스 콜백
+            onEyeBoundsCalculated?.invoke(bounds)
         }
     }
 }
@@ -168,6 +204,64 @@ private fun DrawScope.renderBothEyes(
         eyeScale = expr.rightEyeScale,
         screenSize = screenSize,
         isLeftEye = false
+    )
+}
+
+/**
+ * 두 눈의 바운딩박스를 계산한다.
+ * renderSingleEye와 동일한 크기/위치 공식을 사용하여 정확한 영역을 산출한다.
+ */
+private fun DrawScope.calculateEyeBounds(
+    eyeState: EyeState,
+    centerX: Float,
+    centerY: Float,
+    bounceY: Float
+): EyeBounds {
+    val expr = eyeState.expression
+    val screenSize = minOf(size.width, size.height)
+
+    val spacing = expr.eyeSpacing * screenSize
+    val verticalOffset = expr.verticalOffset * screenSize
+
+    val leftEyeCx = centerX - spacing
+    val leftEyeCy = centerY + verticalOffset + bounceY
+    val rightEyeCx = centerX + spacing
+    val rightEyeCy = centerY + verticalOffset + bounceY
+
+    // 왼쪽 눈 크기
+    val leftBaseW = expr.eyeWidth * screenSize * expr.leftEyeScale
+    val leftBaseH = expr.eyeHeight * screenSize * expr.leftEyeScale
+    val blinkFactor = 1f - eyeState.blinkProgress
+    val leftEyeW = leftBaseW
+    val leftEyeH = (leftBaseH * blinkFactor * expr.eyeOpenness).coerceAtLeast(2f)
+
+    // 오른쪽 눈 크기
+    val rightBaseW = expr.eyeWidth * screenSize * expr.rightEyeScale
+    val rightBaseH = expr.eyeHeight * screenSize * expr.rightEyeScale
+    val rightEyeW = rightBaseW
+    val rightEyeH = (rightBaseH * blinkFactor * expr.eyeOpenness).coerceAtLeast(2f)
+
+    // 시선 오프셋 적용
+    val leftGazeOffsetX = eyeState.gazeX * leftEyeW * GAZE_TRAVEL_RATIO
+    val leftGazeOffsetY = eyeState.gazeY * leftEyeH * GAZE_TRAVEL_RATIO
+    val rightGazeOffsetX = eyeState.gazeX * rightEyeW * GAZE_TRAVEL_RATIO
+    val rightGazeOffsetY = eyeState.gazeY * rightEyeH * GAZE_TRAVEL_RATIO
+
+    return EyeBounds(
+        leftEyeRect = Rect(
+            offset = Offset(
+                leftEyeCx + leftGazeOffsetX - leftEyeW / 2f,
+                leftEyeCy + leftGazeOffsetY - leftEyeH / 2f
+            ),
+            size = Size(leftEyeW, leftEyeH)
+        ),
+        rightEyeRect = Rect(
+            offset = Offset(
+                rightEyeCx + rightGazeOffsetX - rightEyeW / 2f,
+                rightEyeCy + rightGazeOffsetY - rightEyeH / 2f
+            ),
+            size = Size(rightEyeW, rightEyeH)
+        )
     )
 }
 
