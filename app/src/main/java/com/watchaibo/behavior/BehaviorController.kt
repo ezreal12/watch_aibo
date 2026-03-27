@@ -1,15 +1,15 @@
 package com.watchaibo.behavior
 
+import android.os.SystemClock
 import com.watchaibo.model.Emotion
 import com.watchaibo.util.WatchAiboLogger
-import java.util.Calendar
 import kotlin.random.Random
 
 /**
- * 로봇 눈의 성격/행동 시스템 컨트롤러.
+ * 로봇 눈의 행동 시스템 컨트롤러.
  *
- * 시간대에 따라 성격 모드가 자동 전환되며,
- * 센서 상태(걷기, 유휴, 손목 올림, 오래 안봄)에 따라
+ * 고정 중립 기본 파라미터(NEUTRAL_BASE)를 사용하며,
+ * 심박수 배율과 센서 상태(걷기, 손목 올림, 오래 안봄)에 따라
  * 행동 파라미터가 오버라이드된다.
  */
 
@@ -61,11 +61,8 @@ class BehaviorController {
     companion object {
         private const val TAG = "BehaviorCtrl"
 
-        private const val TIME_CHECK_INTERVAL_MS = 60_000L          // 시간대 확인 주기 (60초)
         private const val LONG_ABSENCE_THRESHOLD_MS = 10 * 60 * 1000L // 오래 안봄 판정 (10분)
         private const val WRIST_RAISE_EMOTION_DURATION_MS = 2_000L  // 손목 올림 반가움 유지 (2초)
-        private const val IDLE_CALM_THRESHOLD_MS = 5 * 60 * 1000L   // 유휴→차분 전환 기준 (5분)
-        private const val IDLE_INTERPOLATION_PER_MINUTE = 0.10f     // 유휴 보간: 1분당 10%
 
         // 특수 행동: PRANKSTER 윙크 (30~90초 쿨다운, 20% 확률)
         private const val WINK_MIN_COOLDOWN_MS = 30_000L
@@ -116,6 +113,16 @@ class BehaviorController {
             )
         )
 
+        /** 고정 중립 기본 파라미터 (시간대 무관) */
+        private val NEUTRAL_BASE = BehaviorParams(
+            blinkSpeed = 1.0f,
+            gazeSpeed = 1.0f,
+            gazeFrequency = 1.0f,
+            idleEyeOpenness = 0.85f,
+            reactionIntensity = 1.0f,
+            baseEmotion = Emotion.NEUTRAL
+        )
+
         /** 걷기 오버라이드 파라미터 */
         private val WALKING_OVERRIDE = BehaviorParams(
             blinkSpeed = 1.5f,
@@ -131,23 +138,28 @@ class BehaviorController {
     // 공개 상태
     // ──────────────────────────────────────────
 
-    /** 현재 성격 모드 (시간 기반) */
-    var currentMode: PersonalityMode = getPersonalityForTime(getCurrentHour())
+    /** 현재 성격 모드 (고정) */
+    var currentMode: PersonalityMode = PersonalityMode.CALM_CAT  // 고정 성격
         private set
 
     /** 현재 적용 중인 행동 파라미터 (오버라이드 반영) */
-    var currentParams: BehaviorParams = getBaseParams(currentMode)
+    var currentParams: BehaviorParams = NEUTRAL_BASE
         private set
 
     /** 현재 오버라이드된 감정 (손목 올림, 오래 안봄 등) */
     var overrideEmotion: Emotion? = null
         private set
 
+    /** 심박수 기반 행동 배율 (0.5~2.0) */
+    private var heartRateMultiplier: Float = 1.0f
+
+    /** 현재 심박수 (BPM) */
+    private var currentHeartRate: Float = 0f
+
     // 내부 상태
-    private var lastTimeCheckMs: Long = 0L
     private var isWalking: Boolean = false
     private var idleStartMs: Long = 0L                          // 유휴 시작 시각 (0=유휴 아님)
-    private var lastSeenMs: Long = System.currentTimeMillis()   // 마지막 손목 올림 시각
+    private var lastSeenMs: Long = SystemClock.uptimeMillis()   // 마지막 손목 올림 시각
     private var isLongAbsence: Boolean = false                  // 오래 안봄 상태
     private var wristRaiseEmotionExpiryMs: Long = 0L            // 손목 올림 감정 만료 시각
     private var absenceReactionPhase: Int = 0                   // 삐짐 시퀀스 단계 (0=없음, 1=SAD, 2=SURPRISED, 3=HAPPY)
@@ -159,7 +171,7 @@ class BehaviorController {
 
     init {
         WatchAiboLogger.i(TAG, "초기화 완료 - 성격: ${currentMode.displayName}")
-        resetSpecialBehaviorTimers(System.currentTimeMillis())
+        resetSpecialBehaviorTimers(SystemClock.uptimeMillis())
     }
 
     /**
@@ -167,39 +179,20 @@ class BehaviorController {
      * @param currentTimeMs 현재 시스템 시각 (밀리초)
      */
     fun update(currentTimeMs: Long) {
-        // 1) 시간대 기반 성격 확인 (60초 주기)
-        checkTimeBasedPersonality(currentTimeMs)
-
-        // 2) 오래 안봄 판정
+        // 1) 오래 안봄 판정
         checkLongAbsence(currentTimeMs)
 
-        // 3) 삐짐 → 기쁨 시퀀스 진행
+        // 2) 삐짐 → 기쁨 시퀀스 진행
         updateAbsenceReactionSequence(currentTimeMs)
 
-        // 4) 손목 올림 감정 만료 처리
+        // 3) 손목 올림 감정 만료 처리
         updateWristRaiseEmotion(currentTimeMs)
 
-        // 5) 유휴 보간 업데이트
+        // 4) 유휴 보간 업데이트
         updateIdleInterpolation(currentTimeMs)
 
-        // 6) 최종 파라미터 계산
+        // 5) 최종 파라미터 계산
         computeCurrentParams()
-    }
-
-    /**
-     * 시간(hour)에 따른 성격 모드를 반환한다.
-     * - 06:00~11:59 → CURIOUS_PUPPY
-     * - 12:00~17:59 → PRANKSTER
-     * - 18:00~21:59 → CALM_CAT
-     * - 22:00~05:59 → SLEEPY
-     */
-    fun getPersonalityForTime(hour: Int): PersonalityMode {
-        return when (hour) {
-            in 6..11 -> PersonalityMode.CURIOUS_PUPPY
-            in 12..17 -> PersonalityMode.PRANKSTER
-            in 18..21 -> PersonalityMode.CALM_CAT
-            else -> PersonalityMode.SLEEPY // 22~23, 0~5
-        }
     }
 
     // ── 센서 이벤트 핸들러 ──
@@ -230,7 +223,7 @@ class BehaviorController {
      */
     fun onIdle(idleDurationMs: Long) {
         if (idleStartMs == 0L && idleDurationMs > 0) {
-            idleStartMs = System.currentTimeMillis() - idleDurationMs
+            idleStartMs = SystemClock.uptimeMillis() - idleDurationMs
             WatchAiboLogger.sensor("Idle", "유휴 시작 감지: ${idleDurationMs}ms")
         }
     }
@@ -241,7 +234,7 @@ class BehaviorController {
      * 오래 안봤을 경우 삐짐 → 기쁨 시퀀스를 시작한다.
      */
     fun onWristRaise() {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.uptimeMillis()
         WatchAiboLogger.sensor("WristRaise", "손목 올림 감지")
 
         if (isLongAbsence) {
@@ -280,6 +273,22 @@ class BehaviorController {
         }
     }
 
+    /**
+     * 심박수 변경 이벤트.
+     * 심박수에 따라 행동 파라미터 배율을 조절한다.
+     */
+    fun onHeartRateChanged(bpm: Float) {
+        currentHeartRate = bpm
+        heartRateMultiplier = when {
+            bpm <= 0f -> 1.0f    // 센서 없음/무효
+            bpm <= 60f -> 0.5f   // 안정
+            bpm <= 80f -> 1.0f   // 보통
+            bpm <= 110f -> 1.5f  // 활동
+            else -> 2.0f         // 운동
+        }
+        WatchAiboLogger.sensor("HeartRate", "HR=${bpm.toInt()} bpm → 배율=${heartRateMultiplier}")
+    }
+
     // ── 특수 행동 판정 ──
 
     /**
@@ -288,7 +297,7 @@ class BehaviorController {
      */
     fun shouldWink(): Boolean {
         if (currentMode != PersonalityMode.PRANKSTER) return false
-        val now = System.currentTimeMillis()
+        val now = SystemClock.uptimeMillis()
         if (now < nextWinkCheckMs) return false
 
         val result = Random.nextFloat() < WINK_PROBABILITY
@@ -306,7 +315,7 @@ class BehaviorController {
      */
     fun shouldYawn(): Boolean {
         if (currentMode != PersonalityMode.SLEEPY) return false
-        val now = System.currentTimeMillis()
+        val now = SystemClock.uptimeMillis()
         if (now < nextYawnCheckMs) return false
 
         val result = Random.nextFloat() < YAWN_PROBABILITY
@@ -324,7 +333,7 @@ class BehaviorController {
      */
     fun shouldNodOff(): Boolean {
         if (currentMode != PersonalityMode.SLEEPY) return false
-        val now = System.currentTimeMillis()
+        val now = SystemClock.uptimeMillis()
         if (now < nextNodOffCheckMs) return false
 
         val result = Random.nextFloat() < NOD_OFF_PROBABILITY
@@ -347,36 +356,6 @@ class BehaviorController {
             3 -> Emotion.HAPPY
             else -> currentParams.baseEmotion
         }
-    }
-
-    /**
-     * 60초 주기로 현재 시간을 확인하고 성격 모드를 갱신한다.
-     */
-    private fun checkTimeBasedPersonality(currentTimeMs: Long) {
-        if (currentTimeMs - lastTimeCheckMs < TIME_CHECK_INTERVAL_MS) return
-        lastTimeCheckMs = currentTimeMs
-
-        val hour = getCurrentHour()
-        val newMode = getPersonalityForTime(hour)
-
-        if (newMode != currentMode) {
-            val previousMode = currentMode
-            currentMode = newMode
-            WatchAiboLogger.personality(
-                previousMode.displayName,
-                newMode.displayName,
-                "시간대 변경 (${hour}시)"
-            )
-            // 성격 전환 시 특수 행동 타이머 리셋
-            resetSpecialBehaviorTimers(currentTimeMs)
-            // 유휴 보간 리셋
-            idleInterpolation = 0f
-        }
-    }
-
-    /** 현재 시각의 hour(0~23)를 반환 */
-    private fun getCurrentHour(): Int {
-        return Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     }
 
     /**
@@ -464,50 +443,22 @@ class BehaviorController {
     }
 
     /**
-     * 5분+ 유휴 시 CALM_CAT 파라미터 방향으로 점진 보간한다.
-     * 1분당 10%씩 CALM_CAT에 가까워진다.
+     * 유휴 보간 업데이트.
+     * 고정 중립 파라미터 사용 중 → 유휴 보간 불필요.
      */
     private fun updateIdleInterpolation(currentTimeMs: Long) {
-        // 걷는 중이면 보간 리셋
-        if (isWalking) {
-            idleInterpolation = 0f
-            return
-        }
-        // 이미 CALM_CAT이면 보간 불필요
-        if (currentMode == PersonalityMode.CALM_CAT) {
-            idleInterpolation = 0f
-            return
-        }
-
-        if (idleStartMs == 0L) return
-
-        val idleDuration = currentTimeMs - idleStartMs
-        if (idleDuration < IDLE_CALM_THRESHOLD_MS) {
-            idleInterpolation = 0f
-            return
-        }
-
-        // 5분 이후 경과 시간에 비례하여 보간 (1분당 10%)
-        val minutesPastThreshold =
-            (idleDuration - IDLE_CALM_THRESHOLD_MS).toFloat() / 60_000f
-        idleInterpolation =
-            (minutesPastThreshold * IDLE_INTERPOLATION_PER_MINUTE).coerceIn(0f, 1f)
+        // 고정 중립 파라미터 사용 중 → 유휴 보간 불필요
+        idleInterpolation = 0f
     }
 
     /**
      * 센서 오버라이드(걷기, 유휴 보간)를 반영한 최종 파라미터를 계산한다.
      */
     private fun computeCurrentParams() {
-        // 1) 기본 성격 파라미터
-        var params = getBaseParams(currentMode)
+        // 1) 고정 중립 기본 파라미터
+        var params = NEUTRAL_BASE
 
-        // 2) 유휴 보간 적용 (CALM_CAT 방향)
-        if (idleInterpolation > 0f && !isWalking) {
-            val calmParams = getBaseParams(PersonalityMode.CALM_CAT)
-            params = lerpParams(params, calmParams, idleInterpolation)
-        }
-
-        // 3) 걷기 오버라이드 적용 (최우선)
+        // 2) 걷기 오버라이드 적용
         if (isWalking) {
             params = params.copy(
                 blinkSpeed = WALKING_OVERRIDE.blinkSpeed,
@@ -516,38 +467,23 @@ class BehaviorController {
             )
         }
 
-        // 4) 감정 오버라이드 적용
+        // 3) 감정 오버라이드 적용
         if (overrideEmotion != null) {
             params = params.copy(baseEmotion = overrideEmotion!!)
         }
 
+        // 4) 심박수 배율 적용
+        if (heartRateMultiplier != 1.0f) {
+            params = params.copy(
+                blinkSpeed = params.blinkSpeed * heartRateMultiplier,
+                gazeSpeed = params.gazeSpeed * heartRateMultiplier,
+                gazeFrequency = params.gazeFrequency * heartRateMultiplier,
+                reactionIntensity = params.reactionIntensity * heartRateMultiplier
+            )
+        }
+
         currentParams = params
     }
-
-    /** 성격 모드의 기본 파라미터를 반환 */
-    private fun getBaseParams(mode: PersonalityMode): BehaviorParams {
-        return PERSONALITY_PARAMS[mode]
-            ?: error("성격 모드에 대한 파라미터가 정의되지 않음: $mode")
-    }
-
-    /** 두 BehaviorParams를 선형 보간 */
-    private fun lerpParams(
-        from: BehaviorParams,
-        to: BehaviorParams,
-        t: Float
-    ): BehaviorParams {
-        return BehaviorParams(
-            blinkSpeed = lerp(from.blinkSpeed, to.blinkSpeed, t),
-            gazeSpeed = lerp(from.gazeSpeed, to.gazeSpeed, t),
-            gazeFrequency = lerp(from.gazeFrequency, to.gazeFrequency, t),
-            idleEyeOpenness = lerp(from.idleEyeOpenness, to.idleEyeOpenness, t),
-            reactionIntensity = lerp(from.reactionIntensity, to.reactionIntensity, t),
-            baseEmotion = if (t >= 0.5f) to.baseEmotion else from.baseEmotion
-        )
-    }
-
-    /** 선형 보간 */
-    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
     /** min~max 범위의 랜덤 쿨다운(밀리초)을 반환 */
     private fun randomCooldown(minMs: Long, maxMs: Long): Long {
