@@ -77,7 +77,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         WatchAiboLogger.i(TAG, "onDestroy - Watch Aibo 종료")
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         lifecycle.removeObserver(ambientObserver)
         super.onDestroy()
     }
