@@ -9,10 +9,12 @@ import android.hardware.SensorEvent
 import android.hardware.SensorManager
 import android.os.BatteryManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import com.watchaibo.power.SensorPolicy
 import com.watchaibo.util.WatchAiboLogger
+import kotlin.math.sqrt
 
 /**
  * 센서 이벤트 콜백 인터페이스.
@@ -33,6 +35,18 @@ interface SensorEventListener {
 
     /** 충전 상태 변경 */
     fun onChargingStateChanged(isCharging: Boolean)
+
+    /** 심박수 변경 (bpm, 정확도) */
+    fun onHeartRateChanged(bpm: Float, accuracy: Int)
+
+    /** 착용 상태 변경 (true=착용 중, false=벗음) */
+    fun onWearingStateChanged(isWearing: Boolean)
+
+    /** 흔들림(Shake) 감지 */
+    fun onShakeDetected()
+
+    /** 급회전 감지 */
+    fun onQuickRotationDetected()
 }
 
 /**
@@ -41,8 +55,11 @@ interface SensorEventListener {
  * TicWatch Pro 5의 하드웨어 센서를 관리하여 눈 표현 시스템에 입력을 제공한다.
  *
  * 지원 센서:
- * - 가속도계 (TYPE_ACCELEROMETER): 손목 기울기 감지, 로우패스 필터 적용
+ * - 가속도계 (TYPE_ACCELEROMETER): 손목 기울기 감지, 상보필터(MotionProcessor) 적용
+ * - 자이로스코프 (TYPE_GYROSCOPE): 상보필터 + 급회전 감지
  * - 걸음 감지기 (TYPE_STEP_DETECTOR): 걸음 이벤트 감지
+ * - 심박수 (TYPE_HEART_RATE): 실시간 심박 측정
+ * - Off-Body (TYPE_LOW_LATENCY_OFFBODY_DETECT): 착용 상태 감지
  * - 손목 올림 감지: 가속도계 Z축 급격한 변화로 추정
  * - 배터리: BroadcastReceiver로 레벨 변경 감지
  *
@@ -77,7 +94,7 @@ class SensorHandler(
         private const val WRIST_RAISE_COOLDOWN_MS = 2000L
 
         /** 가속도계 로깅 간격 (이벤트 수 기준, 매번 로깅하면 과도함) */
-        private const val TILT_LOG_INTERVAL = 30
+        private const val TILT_LOG_INTERVAL = 100
     }
 
     // ── 시스템 서비스 ──
@@ -103,101 +120,124 @@ class SensorHandler(
         }
     }
 
-    // ── 가속도계 로우패스 필터 상태 ──
+    private val gyroSensor: Sensor? by lazy {
+        sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE).also {
+            if (it == null) WatchAiboLogger.w(TAG, "자이로스코프 센서 없음")
+        }
+    }
 
-    /** 필터링된 X축 값 */
+    private val heartRateSensor: Sensor? by lazy {
+        sensorManager?.getDefaultSensor(Sensor.TYPE_HEART_RATE).also {
+            if (it == null) WatchAiboLogger.w(TAG, "심박수 센서 없음")
+        }
+    }
+
+    private val offBodySensor: Sensor? by lazy {
+        sensorManager?.getDefaultSensor(Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT).also {
+            if (it == null) WatchAiboLogger.w(TAG, "Off-Body 센서 없음 - 가속도계 기반 착용 추정 사용")
+        }
+    }
+
+    // ── 모션 프로세서 (상보필터 + 제스처 감지) ──
+    private val motionProcessor = MotionProcessor()
+
+    // ── 내부 상태 ──
     private var filteredX: Float = 0f
-
-    /** 필터링된 Y축 값 */
     private var filteredY: Float = 0f
-
-    /** 이전 Z축 값 (손목 올림 감지용) */
     private var previousZ: Float = GRAVITY
-
-    /** 로우패스 필터 초기화 여부 */
     private var isFilterInitialized: Boolean = false
-
-    // ── 손목 올림 감지 ──
-
-    /** 마지막 손목 올림 감지 시간 */
     private var lastWristRaiseTime: Long = 0L
-
-    // ── 배터리 ──
-
-    /** 마지막 보고된 배터리 레벨 (중복 콜백 방지) */
     private var lastBatteryLevel: Int = -1
-
-    // ── 로깅 카운터 ──
-
-    /** 가속도계 이벤트 카운터 (로깅 간격 제어용) */
     private var tiltEventCount: Int = 0
-
-    // ── 충전 상태 ──
-
-    /** 현재 충전 중 여부 */
     private var isCurrentlyCharging: Boolean = false
 
-    // ── 실행 상태 ──
+    // ── 가속도계 분산 기반 미착용 추정 ──
+    private val accelMagnitudeBuffer = FloatArray(60) // 1초 간격, 60초 윈도우
+    private var accelBufferIndex = 0
+    private var accelBufferFilled = false
+    private var lastAccelSampleTimeMs = 0L
+    private var currentMagnitudeSum = 0f
+    private var currentMagnitudeCount = 0
+    private var isAccelIdle = false
+    private val ACCEL_IDLE_VARIANCE_THRESHOLD = 0.1f
+    private val ACCEL_SAMPLE_INTERVAL_MS = 1000L
 
-    /** 센서 등록 상태 */
+    // ── 실행/등록 상태 ──
     private var isRunning: Boolean = false
-
-    /** 가속도계 등록 여부 */
     private var isAccelRegistered: Boolean = false
-
-    /** 걸음 감지기 등록 여부 */
     private var isStepRegistered: Boolean = false
+    private var isGyroRegistered: Boolean = false
+    private var isHeartRateRegistered: Boolean = false
+    private var isOffBodyRegistered: Boolean = false
 
     // ── 센서 리스너 ──
 
-    /**
-     * 가속도계 센서 리스너.
-     * X, Y 축으로 기울기를 감지하고, Z축 변화로 손목 올림을 추정한다.
-     */
+    /** 가속도계: 기울기 + 손목올림 + 흔들림 감지 */
     private val accelerometerListener = object : android.hardware.SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
             if (event == null || event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
-
             try {
                 processAccelerometerEvent(event.values[0], event.values[1], event.values[2])
-            } catch (e: Exception) {
-                WatchAiboLogger.e(TAG, "가속도계 이벤트 처리 오류", e)
-            }
+            } catch (e: Exception) { WatchAiboLogger.e(TAG, "가속도계 이벤트 처리 오류", e) }
         }
-
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-            WatchAiboLogger.sensor(
-                "가속도계",
-                "정확도 변경: $accuracy"
-            )
+            WatchAiboLogger.sensor("가속도계", "정확도 변경: $accuracy")
         }
     }
 
-    /**
-     * 걸음 감지기 센서 리스너.
-     * 걸음이 감지될 때마다 콜백을 호출한다.
-     */
+    /** 걸음 감지기 */
     private val stepDetectorListener = object : android.hardware.SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
             if (event == null || event.sensor.type != Sensor.TYPE_STEP_DETECTOR) return
-
             WatchAiboLogger.sensor("걸음감지", "걸음 감지됨")
-            try {
-                listener.onStepDetected()
-            } catch (e: Exception) {
-                WatchAiboLogger.e(TAG, "onStepDetected 콜백 오류", e)
-            }
+            try { listener.onStepDetected() }
+            catch (e: Exception) { WatchAiboLogger.e(TAG, "onStepDetected 콜백 오류", e) }
         }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
 
+    /** 자이로스코프: 상보필터 업데이트 + 급회전 감지 */
+    private val gyroListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (event == null || event.sensor.type != Sensor.TYPE_GYROSCOPE) return
+            try {
+                val v = event.values
+                motionProcessor.processGyroscope(v[0], v[1], v[2], event.timestamp)
+                if (motionProcessor.detectQuickRotation(v[0], v[1], v[2], SystemClock.uptimeMillis())) {
+                    listener.onQuickRotationDetected()
+                }
+            } catch (e: Exception) { WatchAiboLogger.e(TAG, "자이로스코프 이벤트 처리 오류", e) }
+        }
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-            // 걸음 감지기는 정확도 변경 무시
+            WatchAiboLogger.sensor("자이로", "정확도 변경: $accuracy")
         }
     }
 
-    /**
-     * 배터리 상태 변경 BroadcastReceiver.
-     * 배터리 레벨이 변경될 때마다 콜백을 호출한다.
-     */
+    /** 심박수: BPM > 0 일 때만 콜백 */
+    private val heartRateListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (event == null || event.sensor.type != Sensor.TYPE_HEART_RATE) return
+            try {
+                val bpm = event.values[0]
+                if (bpm > 0f) listener.onHeartRateChanged(bpm, event.accuracy)
+            } catch (e: Exception) { WatchAiboLogger.e(TAG, "심박수 이벤트 처리 오류", e) }
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+            WatchAiboLogger.sensor("심박수", "정확도 변경: $accuracy")
+        }
+    }
+
+    /** Off-Body: 1.0=착용 중, 0.0=벗음 */
+    private val offBodyListener = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            if (event == null || event.sensor.type != Sensor.TYPE_LOW_LATENCY_OFFBODY_DETECT) return
+            try { listener.onWearingStateChanged(event.values[0] == 1.0f) }
+            catch (e: Exception) { WatchAiboLogger.e(TAG, "Off-Body 이벤트 처리 오류", e) }
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    /** 배터리 상태 변경 BroadcastReceiver */
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
@@ -265,6 +305,15 @@ class SensorHandler(
         // 걸음 감지기 등록
         registerStepDetector()
 
+        // 자이로스코프 등록
+        registerGyroscope()
+
+        // 심박수 센서 등록
+        registerHeartRate()
+
+        // Off-Body 센서 등록
+        registerOffBody()
+
         // 배터리 리시버 등록
         try {
             val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
@@ -300,6 +349,9 @@ class SensorHandler(
         // 센서 리스너 해제
         unregisterAccelerometer()
         unregisterStepDetector()
+        unregisterGyroscope()
+        unregisterHeartRate()
+        unregisterOffBody()
 
         // 배터리 리시버 해제
         try {
@@ -332,229 +384,216 @@ class SensorHandler(
                 // 모든 센서 활성 (이미 등록되지 않은 것만 등록)
                 registerAccelerometer()
                 registerStepDetector()
+                registerGyroscope()
+                registerHeartRate()
+                registerOffBody()
             }
             SensorPolicy.NO_STEP -> {
-                // 걸음 센서만 비활성
+                // 걸음 센서만 비활성, 나머지 활성
                 registerAccelerometer()
                 unregisterStepDetector()
+                registerGyroscope()
+                registerHeartRate()
+                registerOffBody()
             }
             SensorPolicy.ACCEL_ONLY -> {
-                // 가속도계만
+                // 가속도계 + 자이로만 (최소 틸트 지원)
                 registerAccelerometer()
                 unregisterStepDetector()
+                registerGyroscope()
+                unregisterHeartRate()
+                unregisterOffBody()
             }
             SensorPolicy.NONE -> {
                 // 모두 비활성
                 unregisterAccelerometer()
                 unregisterStepDetector()
+                unregisterGyroscope()
+                unregisterHeartRate()
+                unregisterOffBody()
             }
+        }
+    }
+
+    // ── 센서 등록/해제 헬퍼 ──
+
+    /** 센서 리스너를 등록한다. 이미 등록된 경우 무시. */
+    private inline fun registerSensor(
+        name: String,
+        isRegistered: Boolean,
+        sensor: Sensor?,
+        sensorListener: android.hardware.SensorEventListener,
+        delay: Int,
+        onRegistered: () -> Unit
+    ) {
+        if (isRegistered) return
+        sensor?.let {
+            val ok = sensorManager?.registerListener(sensorListener, it, delay) ?: false
+            if (ok) { onRegistered(); WatchAiboLogger.i(TAG, "$name 등록 완료") }
+            else WatchAiboLogger.e(TAG, "$name 등록 실패")
+        }
+    }
+
+    /** 센서 리스너를 해제한다. 등록되지 않은 경우 무시. */
+    private inline fun unregisterSensor(
+        name: String,
+        isRegistered: Boolean,
+        sensorListener: android.hardware.SensorEventListener,
+        onUnregistered: () -> Unit
+    ) {
+        if (!isRegistered) return
+        try {
+            sensorManager?.unregisterListener(sensorListener)
+            onUnregistered()
+            WatchAiboLogger.i(TAG, "$name 해제 완료")
+        } catch (e: Exception) {
+            WatchAiboLogger.e(TAG, "$name 해제 오류", e)
         }
     }
 
     // ── 센서 개별 등록/해제 ──
 
-    /**
-     * 가속도계를 등록한다. 이미 등록된 경우 무시한다.
-     */
-    private fun registerAccelerometer() {
-        if (isAccelRegistered) return
+    private fun registerAccelerometer() = registerSensor(
+        "가속도계", isAccelRegistered, accelerometer,
+        accelerometerListener, ACCELEROMETER_DELAY_US
+    ) { isAccelRegistered = true }
 
-        accelerometer?.let { sensor ->
-            val registered = sensorManager?.registerListener(
-                accelerometerListener,
-                sensor,
-                ACCELEROMETER_DELAY_US
-            ) ?: false
+    private fun unregisterAccelerometer() = unregisterSensor(
+        "가속도계", isAccelRegistered, accelerometerListener
+    ) { isAccelRegistered = false }
 
-            if (registered) {
-                isAccelRegistered = true
-                WatchAiboLogger.i(TAG, "가속도계 등록 완료")
-            } else {
-                WatchAiboLogger.e(TAG, "가속도계 등록 실패")
-            }
-        }
-    }
+    private fun registerStepDetector() = registerSensor(
+        "걸음감지기", isStepRegistered, stepDetector,
+        stepDetectorListener, STEP_DETECTOR_DELAY_US
+    ) { isStepRegistered = true }
 
-    /**
-     * 가속도계를 해제한다. 등록되지 않은 경우 무시한다.
-     */
-    private fun unregisterAccelerometer() {
-        if (!isAccelRegistered) return
+    private fun unregisterStepDetector() = unregisterSensor(
+        "걸음감지기", isStepRegistered, stepDetectorListener
+    ) { isStepRegistered = false }
 
-        try {
-            sensorManager?.unregisterListener(accelerometerListener)
-            isAccelRegistered = false
-            WatchAiboLogger.i(TAG, "가속도계 해제 완료")
-        } catch (e: Exception) {
-            WatchAiboLogger.e(TAG, "가속도계 해제 오류", e)
-        }
-    }
+    private fun registerGyroscope() = registerSensor(
+        "자이로스코프", isGyroRegistered, gyroSensor,
+        gyroListener, ACCELEROMETER_DELAY_US
+    ) { isGyroRegistered = true }
 
-    /**
-     * 걸음 감지기를 등록한다. 이미 등록된 경우 무시한다.
-     */
-    private fun registerStepDetector() {
-        if (isStepRegistered) return
+    private fun unregisterGyroscope() = unregisterSensor(
+        "자이로스코프", isGyroRegistered, gyroListener
+    ) { isGyroRegistered = false }
 
-        stepDetector?.let { sensor ->
-            val registered = sensorManager?.registerListener(
-                stepDetectorListener,
-                sensor,
-                STEP_DETECTOR_DELAY_US
-            ) ?: false
+    private fun registerHeartRate() = registerSensor(
+        "심박수", isHeartRateRegistered, heartRateSensor,
+        heartRateListener, SensorManager.SENSOR_DELAY_NORMAL
+    ) { isHeartRateRegistered = true }
 
-            if (registered) {
-                isStepRegistered = true
-                WatchAiboLogger.i(TAG, "걸음 감지기 등록 완료")
-            } else {
-                WatchAiboLogger.e(TAG, "걸음 감지기 등록 실패")
-            }
-        }
-    }
+    private fun unregisterHeartRate() = unregisterSensor(
+        "심박수", isHeartRateRegistered, heartRateListener
+    ) { isHeartRateRegistered = false }
 
-    /**
-     * 걸음 감지기를 해제한다. 등록되지 않은 경우 무시한다.
-     */
-    private fun unregisterStepDetector() {
-        if (!isStepRegistered) return
+    private fun registerOffBody() = registerSensor(
+        "Off-Body", isOffBodyRegistered, offBodySensor,
+        offBodyListener, SensorManager.SENSOR_DELAY_NORMAL
+    ) { isOffBodyRegistered = true }
 
-        try {
-            sensorManager?.unregisterListener(stepDetectorListener)
-            isStepRegistered = false
-            WatchAiboLogger.i(TAG, "걸음 감지기 해제 완료")
-        } catch (e: Exception) {
-            WatchAiboLogger.e(TAG, "걸음 감지기 해제 오류", e)
-        }
-    }
+    private fun unregisterOffBody() = unregisterSensor(
+        "Off-Body", isOffBodyRegistered, offBodyListener
+    ) { isOffBodyRegistered = false }
 
     // ── 내부 메서드 ──
 
-    /**
-     * 가속도계 이벤트를 처리한다.
-     *
-     * 1. 로우패스 필터를 적용하여 노이즈를 제거한다.
-     * 2. X, Y 축 값을 -1~1로 정규화하여 기울기 콜백을 호출한다.
-     * 3. Z축 변화로 손목 올림을 감지한다.
-     *
-     * @param rawX 가속도계 X축 원시 값 (m/s^2)
-     * @param rawY 가속도계 Y축 원시 값 (m/s^2)
-     * @param rawZ 가속도계 Z축 원시 값 (m/s^2)
-     */
+    /** 가속도계 이벤트: 로우패스필터 + MotionProcessor 기울기 + 흔들림 + 손목올림 */
     internal fun processAccelerometerEvent(rawX: Float, rawY: Float, rawZ: Float) {
-        // ── 로우패스 필터 적용 ──
         if (!isFilterInitialized) {
-            // 첫 이벤트: 필터 초기값 설정
-            filteredX = rawX
-            filteredY = rawY
-            previousZ = rawZ
-            isFilterInitialized = true
-            return
+            filteredX = rawX; filteredY = rawY; previousZ = rawZ; isFilterInitialized = true
         }
-
-        // 로우패스 필터: newValue = alpha * rawValue + (1 - alpha) * oldValue
         filteredX = LOW_PASS_ALPHA * rawX + (1f - LOW_PASS_ALPHA) * filteredX
         filteredY = LOW_PASS_ALPHA * rawY + (1f - LOW_PASS_ALPHA) * filteredY
 
-        // ── 기울기 정규화 (-1 ~ 1) ──
-        // 중력 기준으로 정규화 (약 9.81 m/s^2가 최대)
-        val normalizedTiltX = (filteredX / GRAVITY).coerceIn(-1f, 1f)
-        val normalizedTiltY = (filteredY / GRAVITY).coerceIn(-1f, 1f)
+        motionProcessor.processAccelerometer(rawX, rawY, rawZ)
 
-        // 주기적 로깅 (매 이벤트마다 하면 과도)
         tiltEventCount++
         if (tiltEventCount % TILT_LOG_INTERVAL == 0) {
-            WatchAiboLogger.sensor(
-                "기울기",
-                "X=${"%.2f".format(normalizedTiltX)}, Y=${"%.2f".format(normalizedTiltY)} " +
-                    "(원시: X=${"%.1f".format(rawX)}, Y=${"%.1f".format(rawY)})"
-            )
+            WatchAiboLogger.sensor("기울기",
+                "X=${"%.2f".format(motionProcessor.tiltX)}, Y=${"%.2f".format(motionProcessor.tiltY)} " +
+                    "(원시: X=${"%.1f".format(rawX)}, Y=${"%.1f".format(rawY)})")
         }
 
-        // 기울기 콜백 호출
-        try {
-            listener.onTiltChanged(normalizedTiltX, normalizedTiltY)
-        } catch (e: Exception) {
-            WatchAiboLogger.e(TAG, "onTiltChanged 콜백 오류", e)
+        try { listener.onTiltChanged(motionProcessor.tiltX, motionProcessor.tiltY) }
+        catch (e: Exception) { WatchAiboLogger.e(TAG, "onTiltChanged 콜백 오류", e) }
+
+        if (motionProcessor.detectShake(rawX, rawY, rawZ, SystemClock.uptimeMillis())) {
+            try { listener.onShakeDetected() }
+            catch (e: Exception) { WatchAiboLogger.e(TAG, "onShakeDetected 콜백 오류", e) }
         }
 
-        // ── 손목 올림 감지 ──
+        // 가속도계 분산 추적 (미착용 감지용)
+        val magnitude = sqrt(rawX * rawX + rawY * rawY + rawZ * rawZ)
+        currentMagnitudeSum += magnitude; currentMagnitudeCount++
+        val now = SystemClock.uptimeMillis()
+        if (now - lastAccelSampleTimeMs >= ACCEL_SAMPLE_INTERVAL_MS) {
+            lastAccelSampleTimeMs = now
+            accelMagnitudeBuffer[accelBufferIndex] =
+                if (currentMagnitudeCount > 0) currentMagnitudeSum / currentMagnitudeCount else magnitude
+            accelBufferIndex = (accelBufferIndex + 1) % accelMagnitudeBuffer.size
+            if (accelBufferIndex == 0) accelBufferFilled = true
+            currentMagnitudeSum = 0f; currentMagnitudeCount = 0
+            checkAccelIdle()
+        }
         detectWristRaise(rawZ)
-
-        // 이전 Z축 값 업데이트
         previousZ = rawZ
     }
 
-    /**
-     * Z축 변화로 손목 올림을 감지한다.
-     * Z축이 급격히 증가하면 (시계를 보기 위해 손목을 올림) 손목 올림으로 판정한다.
-     *
-     * @param currentZ 현재 Z축 값 (m/s^2)
-     */
+    /** Z축 급격한 변화 → 손목 올림 감지 (쿨다운 적용) */
     private fun detectWristRaise(currentZ: Float) {
         val zDelta = currentZ - previousZ
-        val now = System.currentTimeMillis()
-
-        // Z축이 임계값 이상 급격히 증가하고, 쿨다운 시간이 지났으면 손목 올림
+        val now = SystemClock.uptimeMillis()
         if (zDelta > WRIST_RAISE_Z_THRESHOLD && (now - lastWristRaiseTime) > WRIST_RAISE_COOLDOWN_MS) {
             lastWristRaiseTime = now
-            WatchAiboLogger.sensor(
-                "손목올림",
-                "Z축 변화=${"%.2f".format(zDelta)} (임계값=$WRIST_RAISE_Z_THRESHOLD)"
-            )
-            try {
-                listener.onWristRaise()
-            } catch (e: Exception) {
-                WatchAiboLogger.e(TAG, "onWristRaise 콜백 오류", e)
-            }
+            WatchAiboLogger.sensor("손목올림", "Z축 변화=${"%.2f".format(zDelta)}")
+            try { listener.onWristRaise() }
+            catch (e: Exception) { WatchAiboLogger.e(TAG, "onWristRaise 콜백 오류", e) }
         }
     }
 
-    /**
-     * 로우패스 필터 및 내부 상태를 초기화한다.
-     */
+    /** 가속도계 분산 기반 미착용(정지) 상태 판정 */
+    private fun checkAccelIdle() {
+        val count = if (accelBufferFilled) accelMagnitudeBuffer.size else accelBufferIndex
+        if (count < 10) return  // 최소 10초 데이터 필요
+        var sum = 0f
+        for (i in 0 until count) sum += accelMagnitudeBuffer[i]
+        val mean = sum / count
+        var varianceSum = 0f
+        for (i in 0 until count) { val diff = accelMagnitudeBuffer[i] - mean; varianceSum += diff * diff }
+        val variance = varianceSum / count
+        val wasIdle = isAccelIdle
+        isAccelIdle = variance < ACCEL_IDLE_VARIANCE_THRESHOLD
+        if (isAccelIdle != wasIdle) {
+            WatchAiboLogger.sensor("AccelIdle",
+                "분산 상태: ${if (isAccelIdle) "정지(미착용)" else "움직임(착용)"} (var=${"%.4f".format(variance)})")
+            listener.onWearingStateChanged(!isAccelIdle)
+        }
+    }
+
     private fun resetFilterState() {
-        filteredX = 0f
-        filteredY = 0f
-        previousZ = GRAVITY
-        isFilterInitialized = false
-        lastWristRaiseTime = 0L
-        lastBatteryLevel = -1
-        tiltEventCount = 0
-        isCurrentlyCharging = false
+        filteredX = 0f; filteredY = 0f; previousZ = GRAVITY
+        isFilterInitialized = false; lastWristRaiseTime = 0L
+        lastBatteryLevel = -1; tiltEventCount = 0; isCurrentlyCharging = false
+        accelBufferIndex = 0; accelBufferFilled = false
+        lastAccelSampleTimeMs = 0L; currentMagnitudeSum = 0f
+        currentMagnitudeCount = 0; isAccelIdle = false
         WatchAiboLogger.d(TAG, "필터 상태 초기화")
     }
 }
 
-/**
- * Compose Modifier 확장 함수.
- * Watch Aibo 크라운(로터리) 입력을 처리한다.
- *
- * TicWatch Pro 5의 물리적 크라운 회전을 감지하여 콜백을 호출한다.
- * - 양수: 시계 방향 회전
- * - 음수: 반시계 방향 회전
- *
- * @param onRotation 회전값을 전달받는 콜백 (양수=시계방향, 음수=반시계방향)
- * @return 크라운 입력이 연결된 Modifier
- */
+/** Compose Modifier: TicWatch 크라운(로터리) 입력 처리 (양수=시계방향, 음수=반시계방향) */
 fun Modifier.watchAiboCrownInput(onRotation: (Float) -> Unit): Modifier {
     return this.onRotaryScrollEvent { event ->
         val scrollPixels = event.verticalScrollPixels
-
-        // 0이 아닌 유효한 회전만 처리
         if (scrollPixels != 0f) {
-            WatchAiboLogger.sensor(
-                "크라운",
-                "회전: ${"%.2f".format(scrollPixels)} " +
-                    "(${if (scrollPixels > 0f) "시계방향" else "반시계방향"})"
-            )
-            try {
-                onRotation(scrollPixels)
-            } catch (e: Exception) {
-                WatchAiboLogger.e("SensorHandler", "onRotation 콜백 오류", e)
-            }
+            WatchAiboLogger.sensor("크라운",
+                "회전: ${"%.2f".format(scrollPixels)} (${if (scrollPixels > 0f) "시계방향" else "반시계방향"})")
+            try { onRotation(scrollPixels) }
+            catch (e: Exception) { WatchAiboLogger.e("SensorHandler", "onRotation 콜백 오류", e) }
         }
-
-        // 이벤트 소비 (다른 핸들러로 전파 방지)
         true
     }
 }
