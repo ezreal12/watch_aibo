@@ -91,6 +91,18 @@ data class EyeExpression(
             cornerRadius = 0.5f
         )
 
+        /** 그루브: 크게 뜬 눈 (음악을 즐기는 느낌) */
+        val GROOVE = EyeExpression(
+            eyeWidth = 0.25f,
+            eyeHeight = 0.33f,
+            eyeOpenness = 0.85f,
+            cornerRadius = 0.40f,
+            leftEyeScale = 1.0f,
+            rightEyeScale = 1.0f,
+            eyeSpacing = 0.18f,
+            verticalOffset = 0.0f
+        )
+
         /** Emotion enum에서 대응하는 EyeExpression 프리셋을 반환 */
         fun fromEmotion(emotion: Emotion): EyeExpression = when (emotion) {
             Emotion.NEUTRAL -> NEUTRAL
@@ -103,6 +115,7 @@ data class EyeExpression(
             Emotion.DIZZY -> DIZZY
             Emotion.DEAD -> DEAD
             Emotion.STAR -> STAR
+            Emotion.GROOVE -> GROOVE
             /** 호기심: 한쪽 눈이 약간 더 큰 비대칭 */
             Emotion.CURIOUS -> NEUTRAL.copy(
                 eyeWidth = 0.27f,

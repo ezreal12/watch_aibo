@@ -89,6 +89,13 @@ enum class Emotion(
         autoRevertMs = 3000L,
         transitionInMs = 250L,
         transitionOutMs = 350L
+    ),
+    GROOVE(
+        glowColor = Color(0xFF00FFFF),  // 시안 - 리드미컬한 그루브
+        displayName = "그루브",
+        autoRevertMs = 0L,
+        transitionInMs = 800L,
+        transitionOutMs = 600L
     );
 
     /** 이 감정이 자동으로 NEUTRAL로 복귀하는지 여부 */
