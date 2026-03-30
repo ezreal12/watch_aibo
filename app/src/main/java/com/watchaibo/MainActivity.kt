@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WatchAiboLogger.init(this)
         WatchAiboLogger.i(TAG, "onCreate - Watch Aibo 시작")
 
         // 화면 꺼짐 방지 - 커스텀 런처이므로 Ambient 모드 대신 FLAG_KEEP_SCREEN_ON 사용
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         WatchAiboLogger.i(TAG, "onDestroy - Watch Aibo 종료")
         lifecycle.removeObserver(ambientObserver)
+        WatchAiboLogger.shutdown()
         super.onDestroy()
     }
 }
