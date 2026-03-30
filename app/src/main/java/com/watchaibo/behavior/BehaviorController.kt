@@ -148,16 +148,27 @@ class BehaviorController {
 
     /** 현재 오버라이드된 감정 (손목 올림, 오래 안봄 등) */
     var overrideEmotion: Emotion? = null
-        private set
+        private set(value) {
+            if (field != value) { field = value; isDirty = true }
+        }
 
     /** 심박수 기반 행동 배율 (0.5~2.0) */
     private var heartRateMultiplier: Float = 1.0f
+        set(value) {
+            if (field != value) { field = value; isDirty = true }
+        }
 
     /** 현재 심박수 (BPM) */
     private var currentHeartRate: Float = 0f
 
     // 내부 상태
     private var isWalking: Boolean = false
+        set(value) {
+            if (field != value) { field = value; isDirty = true }
+        }
+
+    /** computeCurrentParams() 재계산 필요 여부 (입력 변경 시 true) */
+    private var isDirty: Boolean = true
     private var idleStartMs: Long = 0L                          // 유휴 시작 시각 (0=유휴 아님)
     private var lastSeenMs: Long = SystemClock.uptimeMillis()   // 마지막 손목 올림 시각
     private var isLongAbsence: Boolean = false                  // 오래 안봄 상태
@@ -453,8 +464,10 @@ class BehaviorController {
 
     /**
      * 센서 오버라이드(걷기, 유휴 보간)를 반영한 최종 파라미터를 계산한다.
+     * dirty flag가 false이면 입력이 변하지 않았으므로 재계산을 스킵한다.
      */
     private fun computeCurrentParams() {
+        if (!isDirty) return
         // 1) 고정 중립 기본 파라미터
         var params = NEUTRAL_BASE
 
@@ -483,6 +496,7 @@ class BehaviorController {
         }
 
         currentParams = params
+        isDirty = false
     }
 
     /** min~max 범위의 랜덤 쿨다운(밀리초)을 반환 */

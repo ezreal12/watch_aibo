@@ -7,6 +7,9 @@ private const val TAG = "FrameRateCtrl"
 /** Ambient 모드 프레임 간격 (ms) - 1fps */
 private const val AMBIENT_FRAME_INTERVAL_MS = 1000L
 
+/** Pseudo-Ambient 모드 프레임 간격 (ms) - 2fps */
+private const val PSEUDO_AMBIENT_FRAME_INTERVAL_MS = 500L
+
 /**
  * 동적 프레임 레이트 컨트롤러.
  *
@@ -31,6 +34,10 @@ class FrameRateController {
     var isAmbient: Boolean = false
         private set
 
+    /** Pseudo-Ambient 모드 여부 (5분 무상호작용) */
+    var isPseudoAmbient: Boolean = false
+        private set
+
     /** 활성 프레임 간격 (ms) - PowerProfile에서 설정 */
     private var activeIntervalMs: Long = 16L
 
@@ -41,7 +48,7 @@ class FrameRateController {
     private var lastAnimationTimeMs: Long = 0L
 
     /** 애니메이션 비활성 후 idle 전환까지 대기 시간 (ms) */
-    private var idleTransitionDelayMs: Long = 2000L
+    private var idleTransitionDelayMs: Long = 500L
 
     /** 초기화 여부 */
     private var initialized: Boolean = false
@@ -95,6 +102,17 @@ class FrameRateController {
     }
 
     /**
+     * Pseudo-Ambient 모드 상태를 설정한다.
+     * 5분 무상호작용 시 진입하여 2fps로 감소.
+     */
+    fun setPseudoAmbient(pseudoAmbient: Boolean) {
+        if (isPseudoAmbient != pseudoAmbient) {
+            isPseudoAmbient = pseudoAmbient
+            WatchAiboLogger.i(TAG, "Pseudo-Ambient: ${if (pseudoAmbient) "ON (${PSEUDO_AMBIENT_FRAME_INTERVAL_MS}ms, ~2fps)" else "OFF"}")
+        }
+    }
+
+    /**
      * 다음 프레임까지 대기해야 할 시간(ms)을 반환한다.
      *
      * - Ambient 모드: 1000ms (1fps)
@@ -106,6 +124,11 @@ class FrameRateController {
     fun getDelayMs(currentTimeMs: Long = System.currentTimeMillis()): Long {
         if (isAmbient) {
             return AMBIENT_FRAME_INTERVAL_MS
+        }
+
+        // Pseudo-Ambient: 2fps (Ambient보다 높지만 idle보다 낮음)
+        if (isPseudoAmbient) {
+            return PSEUDO_AMBIENT_FRAME_INTERVAL_MS
         }
 
         // 애니메이션이 끝난 후 일정 시간 지나면 idle로 전환
@@ -128,11 +151,13 @@ class FrameRateController {
     fun getDebugInfo(): String {
         val mode = when {
             isAmbient -> "AMBIENT"
+            isPseudoAmbient -> "PSEUDO_AMBIENT"
             isAnimating -> "ACTIVE"
             else -> "IDLE"
         }
         val interval = when {
             isAmbient -> AMBIENT_FRAME_INTERVAL_MS
+            isPseudoAmbient -> PSEUDO_AMBIENT_FRAME_INTERVAL_MS
             isAnimating -> activeIntervalMs
             else -> idleIntervalMs
         }

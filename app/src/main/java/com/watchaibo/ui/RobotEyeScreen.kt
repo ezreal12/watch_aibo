@@ -14,6 +14,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -66,6 +67,7 @@ private const val DIZZY_ROTATION_SPEED = 8f
 private const val DIZZY_EFFECT_DURATION_MS = 4000L
 private const val SLEEP_FRAME_DELAY_MS = 500L
 private const val DRAG_TIMEOUT_MS = 150L
+private const val PSEUDO_AMBIENT_DELAY_MS = 300_000L  // 5분 무상호작용 시 진입
 
 @Composable
 fun RobotEyeScreen(
@@ -103,12 +105,15 @@ fun RobotEyeScreen(
     var isScreenSleeping by remember { mutableStateOf(false) }       // OLED 블랙스크린 절전
     var tapSurprisedTimeMs by remember { mutableStateOf(0L) }       // 탭 SURPRISED→HAPPY 타이머
     var lastDragTimeMs by remember { mutableStateOf(0L) }           // 드래그 종료 감지용
+    var lastInteractionTimeMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) } // Pseudo-Ambient 타이머
+    var isPseudoAmbient by remember { mutableStateOf(false) }       // Pseudo-Ambient 활성 여부
 
     // ── 3. 터치 이벤트 리스너 ──
     val touchListener = remember {
         object : TouchEventListener {
             override fun onTap(x: Float, y: Float) {
                 WatchAiboLogger.d(TAG, "터치 탭: ($x, $y)")
+                lastInteractionTimeMs = SystemClock.uptimeMillis()
                 gazeCompositor.tapTarget.setTarget(x, y)
                 gazeCompositor.tapTarget.weight = 1f
                 emotionEngine.setEmotion(
@@ -121,6 +126,7 @@ fun RobotEyeScreen(
 
             override fun onDoubleTap() {
                 WatchAiboLogger.d(TAG, "더블 탭 → 하트 눈")
+                lastInteractionTimeMs = SystemClock.uptimeMillis()
                 emotionEngine.setEmotion(
                     emotion = Emotion.LOVE,
                     trigger = "더블 탭"
@@ -130,6 +136,7 @@ fun RobotEyeScreen(
 
             override fun onPetting() {
                 WatchAiboLogger.d(TAG, "쓰다듬기 → 기쁨")
+                lastInteractionTimeMs = SystemClock.uptimeMillis()
                 emotionEngine.setEmotion(
                     emotion = Emotion.HAPPY,
                     trigger = "쓰다듬기"
@@ -140,6 +147,7 @@ fun RobotEyeScreen(
 
             override fun onRapidTaps(count: Int) {
                 WatchAiboLogger.d(TAG, "연속 빠른 탭 ($count 회) → 어지러움")
+                lastInteractionTimeMs = SystemClock.uptimeMillis()
                 emotionEngine.setEmotion(
                     emotion = Emotion.DIZZY,
                     trigger = "연속 빠른 탭 (${count}회)"
@@ -151,6 +159,7 @@ fun RobotEyeScreen(
             }
 
             override fun onDragGaze(x: Float, y: Float) {
+                lastInteractionTimeMs = SystemClock.uptimeMillis()
                 gazeCompositor.touchDrag.setTarget(x, y)
                 gazeCompositor.touchDrag.weight = 1f
                 lastDragTimeMs = SystemClock.uptimeMillis()
@@ -173,6 +182,7 @@ fun RobotEyeScreen(
 
             override fun onWristRaise() {
                 WatchAiboLogger.d(TAG, "손목 올림")
+                lastInteractionTimeMs = SystemClock.uptimeMillis()
                 behaviorController.onWristRaise()
                 blinkController.triggerDoubleBlink()
             }
@@ -206,6 +216,7 @@ fun RobotEyeScreen(
 
             override fun onShakeDetected() {
                 WatchAiboLogger.d(TAG, "흔들림 → 놀람")
+                lastInteractionTimeMs = SystemClock.uptimeMillis()
                 emotionEngine.setEmotion(
                     emotion = Emotion.SURPRISED,
                     trigger = "흔들림 감지",
@@ -216,6 +227,7 @@ fun RobotEyeScreen(
 
             override fun onQuickRotationDetected() {
                 WatchAiboLogger.d(TAG, "급회전 → 어지러움")
+                lastInteractionTimeMs = SystemClock.uptimeMillis()
                 emotionEngine.setEmotion(
                     emotion = Emotion.DIZZY,
                     trigger = "급회전 감지",
@@ -264,6 +276,7 @@ fun RobotEyeScreen(
     }
 
     // ── 7. 음악 재생 감지 (하이브리드: NotificationListener + AudioManager 폴백) ──
+    // 동적 폴링: 음악 재생 중 3초 / 미재생 시 10초 (배터리 절약)
     LaunchedEffect(Unit) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         while (true) {
@@ -272,7 +285,7 @@ fun RobotEyeScreen(
             val isPlaying = MusicNotificationListener.isMusicPlaying
                 || audioManager.isMusicActive
             musicModeController.setMusicPlaying(isPlaying)
-            delay(1500L)
+            delay(if (isPlaying) 3000L else 10000L)
         }
     }
 
@@ -477,12 +490,23 @@ fun RobotEyeScreen(
                 }
 
                 // ── 애니메이션 상태 판별 ──
-                val isAnimating = blinkProgress > 0f ||
-                    !gazeCompositor.hasArrived() ||
-                    isDizzyActive ||
+                // blinkProgress, gazeCompositor.hasArrived() 제거:
+                //   - 자동 깜빡임(3-5초 간격)이 idle 전환을 반복 차단
+                //   - 센서 노이즈로 hasArrived()가 항상 false → idle 전환 불가
+                val isAnimating = isDizzyActive ||
                     bounceAnimatable.isRunning ||
                     musicModeController.transitionProgress > 0f
                 frameRateController.setAnimating(isAnimating, currentTimeMs)
+
+                // ── Pseudo-Ambient 판별 ──
+                val wasPseudoAmbient = isPseudoAmbient
+                isPseudoAmbient = isDeviceWearing &&
+                    !musicModeController.isActive &&
+                    (currentTimeMs - lastInteractionTimeMs) > PSEUDO_AMBIENT_DELAY_MS
+                if (isPseudoAmbient != wasPseudoAmbient) {
+                    WatchAiboLogger.i(TAG, if (isPseudoAmbient) "Pseudo-Ambient 진입 (5분 무상호작용)" else "Pseudo-Ambient 해제")
+                }
+                frameRateController.setPseudoAmbient(isPseudoAmbient)
 
                 // ── EyeState 합성 (ExpressionCompositor 레이어 합성) ──
                 val isInTouchEmotion = activeEmotion != Emotion.NEUTRAL && activeEmotion != Emotion.GROOVE
@@ -506,19 +530,23 @@ fun RobotEyeScreen(
                 // 글로우 펄스: 음악 비트에 맞춰 글로우 강도 증가
                 val musicGlow = if (musicModeController.isActive && !isInTouchEmotion)
                     musicModeController.glowPulse else 0f
-                eyeState = EyeState(
+                val newState = EyeState(
                     expression = displayExpr,
                     emotion = activeEmotion,
                     gazeX = gazeX,
                     gazeY = gazeY,
                     blinkProgress = blinkProgress,
-                    glowIntensity = (profile.glowIntensity + musicGlow).coerceIn(0f, 1f),
+                    glowIntensity = if (isPseudoAmbient) 0f
+                        else (profile.glowIntensity + musicGlow).coerceIn(0f, 1f),
                     glowColor = emotionState.glowColor,
                     specialEffect = currentSpecialEffect,
                     isInteracting = false,
                     bounceOffsetY = if (animLevel == AnimationLevel.FULL) bounceAnimatable.value else 0f,
                     dizzyRotation = dizzyRotation
                 )
+                if (newState != eyeState) {
+                    eyeState = newState
+                }
             }
 
             // ── 프레임 레이트 제어 ──

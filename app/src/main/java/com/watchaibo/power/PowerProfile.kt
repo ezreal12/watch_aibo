@@ -41,9 +41,9 @@ data class PowerProfile(
  * 배터리 레벨과 충전 상태에 따라 적절한 PowerProfile을 결정하는 매니저.
  *
  * 5단계 배터리 프로필:
- * - >50%: 풀 파워 (60/15fps, 글로우 100%)
- * - 20-50%: 중간 (30/10fps, 글로우 70%)
- * - 10-20%: 절약 (15/5fps, 글로우 40%)
+ * - >50%: 풀 파워 (30/5fps, 글로우 100%)
+ * - 20-50%: 중간 (30/4fps, 글로우 70%)
+ * - 10-20%: 절약 (15/3fps, 글로우 40%)
  * - 5-10%: 위험 (5fps, 글로우 20%)
  * - <5%: 치명적 (1fps, 글로우 10%, DEAD)
  * - 충전 중: 항상 풀 파워
@@ -52,8 +52,8 @@ class PowerProfileManager {
     companion object {
         // 풀 파워 프로필 (충전 중 또는 배터리 >50%)
         val FULL_POWER = PowerProfile(
-            activeFrameIntervalMs = 16L,
-            idleFrameIntervalMs = 66L,
+            activeFrameIntervalMs = 33L,
+            idleFrameIntervalMs = 200L,
             glowIntensity = 1.0f,
             animationLevel = AnimationLevel.FULL,
             sensorPolicy = SensorPolicy.ALL,
@@ -62,7 +62,7 @@ class PowerProfileManager {
 
         val MODERATE = PowerProfile(
             activeFrameIntervalMs = 33L,
-            idleFrameIntervalMs = 100L,
+            idleFrameIntervalMs = 250L,
             glowIntensity = 0.7f,
             animationLevel = AnimationLevel.REDUCED,
             sensorPolicy = SensorPolicy.NO_STEP,
@@ -71,7 +71,7 @@ class PowerProfileManager {
 
         val LOW_POWER = PowerProfile(
             activeFrameIntervalMs = 66L,
-            idleFrameIntervalMs = 200L,
+            idleFrameIntervalMs = 333L,
             glowIntensity = 0.4f,
             animationLevel = AnimationLevel.MINIMAL,
             sensorPolicy = SensorPolicy.ACCEL_ONLY,

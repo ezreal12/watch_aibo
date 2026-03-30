@@ -19,6 +19,7 @@ class IdleLifeController {
         private const val MICRO_EXPR_CYCLE_MS = 3000L
         private const val MICRO_OPENNESS_RANGE = 0.04f
         private const val MICRO_HEIGHT_RANGE = 0.015f
+        private const val MICRO_EXPR_UPDATE_INTERVAL_MS = 150L  // sin() 계산 주기 (150ms)
 
         // ── 감정 스파크 ──
         private const val SPARK_MIN_INTERVAL_MS = 8_000L
@@ -45,6 +46,7 @@ class IdleLifeController {
         private set
     var microHeightOffset: Float = 0f
         private set
+    private var lastMicroExprUpdateMs: Long = 0L
 
     // ── 감정 스파크 상태 ──
     private var nextSparkTimeMs: Long = 0L
@@ -133,6 +135,9 @@ class IdleLifeController {
     }
 
     private fun updateMicroExpression(currentTimeMs: Long) {
+        if (currentTimeMs - lastMicroExprUpdateMs < MICRO_EXPR_UPDATE_INTERVAL_MS) return
+        lastMicroExprUpdateMs = currentTimeMs
+
         val phase = (currentTimeMs % MICRO_EXPR_CYCLE_MS).toFloat() / MICRO_EXPR_CYCLE_MS.toFloat()
         val sineValue = kotlin.math.sin(phase * 2.0 * Math.PI).toFloat()
 

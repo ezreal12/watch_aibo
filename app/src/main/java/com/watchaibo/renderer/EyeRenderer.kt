@@ -4,6 +4,8 @@ import android.graphics.BlurMaskFilter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -89,6 +91,13 @@ fun EyeRenderer(
         }
     }
 
+    // BlurMaskFilter 캐싱 - glowBlurRadius가 변하지 않으면 재생성하지 않음
+    val cachedBlurRadius = remember { mutableFloatStateOf(-1f) }
+    val cachedBlurFilter = remember { mutableStateOf<BlurMaskFilter?>(null) }
+
+    // 원형 클리핑 Path 캐싱 - 화면 크기가 변하지 않으므로 매 프레임 재생성 불필요
+    val clipCirclePath = remember { Path() }
+
     // 이전 이펙트 추적 (로깅용)
     val prevEffect = remember { mutableMapOf("effect" to SpecialEffect.NONE.name) }
 
@@ -102,10 +111,9 @@ fun EyeRenderer(
         // --- 1. 배경 검정 ---
         drawRect(color = Color.Black, size = size)
 
-        // --- 2. 원형 클리핑 ---
-        val clipCirclePath = Path().apply {
-            addOval(Rect(centerX - radius, centerY - radius, centerX + radius, centerY + radius))
-        }
+        // --- 2. 원형 클리핑 (캐싱된 Path 재사용) ---
+        clipCirclePath.reset()
+        clipCirclePath.addOval(Rect(centerX - radius, centerY - radius, centerX + radius, centerY + radius))
 
         clipPath(clipCirclePath) {
             // 이펙트 변경 로깅
@@ -120,7 +128,16 @@ fun EyeRenderer(
             glowPaint.asFrameworkPaint().apply {
                 color = eyeState.glowColor.copy(alpha = 0.6f * eyeState.glowIntensity).toArgb()
                 maskFilter = if (eyeState.glowIntensity > 0f) {
-                    BlurMaskFilter(glowBlurRadius.coerceAtLeast(1f), BlurMaskFilter.Blur.NORMAL)
+                    val coercedRadius = glowBlurRadius.coerceAtLeast(1f)
+                    // BlurMaskFilter 캐싱: radius가 변하지 않으면 이전 인스턴스 재사용
+                    if (kotlin.math.abs(coercedRadius - cachedBlurRadius.floatValue) > 0.01f) {
+                        val newFilter = BlurMaskFilter(coercedRadius, BlurMaskFilter.Blur.NORMAL)
+                        cachedBlurRadius.floatValue = coercedRadius
+                        cachedBlurFilter.value = newFilter
+                        newFilter
+                    } else {
+                        cachedBlurFilter.value
+                    }
                 } else {
                     null
                 }

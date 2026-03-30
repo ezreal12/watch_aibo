@@ -15,6 +15,13 @@ import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import com.watchaibo.power.SensorPolicy
 import com.watchaibo.util.WatchAiboLogger
 import kotlin.math.sqrt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * 센서 이벤트 콜백 인터페이스.
@@ -82,7 +89,10 @@ class SensorHandler(
         private const val GRAVITY = 9.81f
 
         /** 가속도계 샘플링 주기 (마이크로초) */
-        private const val ACCELEROMETER_DELAY_US = SensorManager.SENSOR_DELAY_GAME
+        private const val ACCELEROMETER_DELAY_US = SensorManager.SENSOR_DELAY_UI  // ~60ms, 16Hz
+
+        /** 자이로스코프 샘플링 주기 (마이크로초) */
+        private const val GYROSCOPE_DELAY_US = 100_000  // 100ms, 10Hz
 
         /** 걸음 감지기 샘플링 주기 */
         private const val STEP_DETECTOR_DELAY_US = SensorManager.SENSOR_DELAY_NORMAL
@@ -95,6 +105,15 @@ class SensorHandler(
 
         /** 가속도계 로깅 간격 (이벤트 수 기준, 매번 로깅하면 과도함) */
         private const val TILT_LOG_INTERVAL = 100
+
+        /** onTiltChanged 콜백 최소 간격 (ms) - 프레임 레이트(30fps) 이상 호출 방지 */
+        private const val TILT_CALLBACK_INTERVAL_MS = 33L
+
+        /** 심박수 주기적 샘플링: 측정 시간 (30초) */
+        private const val HR_MEASURE_DURATION_MS = 30_000L
+
+        /** 심박수 주기적 샘플링: 휴식 시간 (5분) */
+        private const val HR_REST_DURATION_MS = 300_000L
     }
 
     // ── 시스템 서비스 ──
@@ -150,6 +169,7 @@ class SensorHandler(
     private var lastBatteryLevel: Int = -1
     private var tiltEventCount: Int = 0
     private var isCurrentlyCharging: Boolean = false
+    private var lastTiltCallbackTimeMs: Long = 0L
 
     // ── 3센서 융합 착용 판정 (Off-Body + AccelIdle + HR) ──
     private val accelMagnitudeBuffer = FloatArray(60)
@@ -170,6 +190,11 @@ class SensorHandler(
     private var fusedWearing = true                // 융합 판정 결과
     private var notWearingSinceMs = 0L             // "미착용" 연속 시작 시각 (0=착용 중)
     private val WEARING_HYSTERESIS_MS = 30_000L    // 미착용 30초 유지 후 블랙스크린
+
+    // ── 심박수 주기적 샘플링 ──
+    private val hrCoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var hrPeriodicJob: Job? = null
+    private var lastValidHeartRate: Float = 0f
 
     // ── 실행/등록 상태 ──
     private var isRunning: Boolean = false
@@ -229,6 +254,7 @@ class SensorHandler(
             try {
                 val bpm = event.values[0]
                 if (bpm > 0f) {
+                    lastValidHeartRate = bpm
                     listener.onHeartRateChanged(bpm, event.accuracy)
                     hrDetected = true
                     lastHrTimeMs = SystemClock.uptimeMillis()
@@ -324,8 +350,8 @@ class SensorHandler(
         // 자이로스코프 등록
         registerGyroscope()
 
-        // 심박수 센서 등록
-        registerHeartRate()
+        // 심박수 센서 주기적 샘플링 시작
+        startPeriodicHeartRate()
 
         // Off-Body 센서 등록
         registerOffBody()
@@ -366,7 +392,7 @@ class SensorHandler(
         unregisterAccelerometer()
         unregisterStepDetector()
         unregisterGyroscope()
-        unregisterHeartRate()
+        stopPeriodicHeartRate()
         unregisterOffBody()
 
         // 배터리 리시버 해제
@@ -401,7 +427,7 @@ class SensorHandler(
                 registerAccelerometer()
                 registerStepDetector()
                 registerGyroscope()
-                registerHeartRate()
+                startPeriodicHeartRate()
                 registerOffBody()
             }
             SensorPolicy.NO_STEP -> {
@@ -409,7 +435,7 @@ class SensorHandler(
                 registerAccelerometer()
                 unregisterStepDetector()
                 registerGyroscope()
-                registerHeartRate()
+                startPeriodicHeartRate()
                 registerOffBody()
             }
             SensorPolicy.ACCEL_ONLY -> {
@@ -417,7 +443,7 @@ class SensorHandler(
                 registerAccelerometer()
                 unregisterStepDetector()
                 registerGyroscope()
-                unregisterHeartRate()
+                stopPeriodicHeartRate()
                 unregisterOffBody()
             }
             SensorPolicy.NONE -> {
@@ -425,7 +451,7 @@ class SensorHandler(
                 unregisterAccelerometer()
                 unregisterStepDetector()
                 unregisterGyroscope()
-                unregisterHeartRate()
+                stopPeriodicHeartRate()
                 unregisterOffBody()
             }
         }
@@ -489,7 +515,7 @@ class SensorHandler(
 
     private fun registerGyroscope() = registerSensor(
         "자이로스코프", isGyroRegistered, gyroSensor,
-        gyroListener, ACCELEROMETER_DELAY_US
+        gyroListener, GYROSCOPE_DELAY_US
     ) { isGyroRegistered = true }
 
     private fun unregisterGyroscope() = unregisterSensor(
@@ -514,6 +540,41 @@ class SensorHandler(
         "Off-Body", isOffBodyRegistered, offBodyListener
     ) { isOffBodyRegistered = false }
 
+    // ── 심박수 주기적 샘플링 ──
+
+    /**
+     * 심박수 센서를 주기적으로 샘플링한다.
+     * 30초간 센서를 등록하여 심박수를 측정한 후, 5분간 센서를 해제하여 전력을 절약한다.
+     * PPG LED가 상시 발광하는 것을 방지하여 배터리 수명을 크게 개선한다.
+     */
+    private fun startPeriodicHeartRate() {
+        hrPeriodicJob?.cancel()
+        hrPeriodicJob = hrCoroutineScope.launch {
+            WatchAiboLogger.i(TAG, "심박수 주기적 샘플링 시작 (측정=${HR_MEASURE_DURATION_MS / 1000}초, 휴식=${HR_REST_DURATION_MS / 1000}초)")
+            while (isActive) {
+                // 측정 단계: 30초간 센서 등록
+                WatchAiboLogger.d(TAG, "심박수 측정 시작 (${HR_MEASURE_DURATION_MS / 1000}초간)")
+                registerHeartRate()
+                delay(HR_MEASURE_DURATION_MS)
+
+                // 휴식 단계: 센서 해제 후 5분 대기
+                WatchAiboLogger.d(TAG, "심박수 휴식 시작 (${HR_REST_DURATION_MS / 1000}초간), 마지막 HR=${lastValidHeartRate} bpm")
+                unregisterHeartRate()
+                delay(HR_REST_DURATION_MS)
+            }
+        }
+    }
+
+    /**
+     * 심박수 주기적 샘플링을 중지하고 센서를 해제한다.
+     */
+    private fun stopPeriodicHeartRate() {
+        hrPeriodicJob?.cancel()
+        hrPeriodicJob = null
+        unregisterHeartRate()
+        WatchAiboLogger.d(TAG, "심박수 주기적 샘플링 중지")
+    }
+
     // ── 내부 메서드 ──
 
     /** 가속도계 이벤트: 로우패스필터 + MotionProcessor 기울기 + 흔들림 + 손목올림 */
@@ -533,10 +594,14 @@ class SensorHandler(
                     "(원시: X=${"%.1f".format(rawX)}, Y=${"%.1f".format(rawY)})")
         }
 
-        try { listener.onTiltChanged(motionProcessor.tiltX, motionProcessor.tiltY) }
-        catch (e: Exception) { WatchAiboLogger.e(TAG, "onTiltChanged 콜백 오류", e) }
+        val now = SystemClock.uptimeMillis()
+        if (now - lastTiltCallbackTimeMs >= TILT_CALLBACK_INTERVAL_MS) {
+            lastTiltCallbackTimeMs = now
+            try { listener.onTiltChanged(motionProcessor.tiltX, motionProcessor.tiltY) }
+            catch (e: Exception) { WatchAiboLogger.e(TAG, "onTiltChanged 콜백 오류", e) }
+        }
 
-        if (motionProcessor.detectShake(rawX, rawY, rawZ, SystemClock.uptimeMillis())) {
+        if (motionProcessor.detectShake(rawX, rawY, rawZ, now)) {
             try { listener.onShakeDetected() }
             catch (e: Exception) { WatchAiboLogger.e(TAG, "onShakeDetected 콜백 오류", e) }
         }
@@ -544,7 +609,6 @@ class SensorHandler(
         // 가속도계 분산 추적 (미착용 감지용)
         val magnitude = sqrt(rawX * rawX + rawY * rawY + rawZ * rawZ)
         currentMagnitudeSum += magnitude; currentMagnitudeCount++
-        val now = SystemClock.uptimeMillis()
         if (now - lastAccelSampleTimeMs >= ACCEL_SAMPLE_INTERVAL_MS) {
             lastAccelSampleTimeMs = now
             accelMagnitudeBuffer[accelBufferIndex] =
@@ -632,7 +696,7 @@ class SensorHandler(
     private fun resetFilterState() {
         filteredX = 0f; filteredY = 0f; previousZ = GRAVITY
         isFilterInitialized = false; lastWristRaiseTime = 0L
-        lastBatteryLevel = -1; tiltEventCount = 0; isCurrentlyCharging = false
+        lastBatteryLevel = -1; tiltEventCount = 0; isCurrentlyCharging = false; lastTiltCallbackTimeMs = 0L
         accelBufferIndex = 0; accelBufferFilled = false
         lastAccelSampleTimeMs = 0L; currentMagnitudeSum = 0f
         currentMagnitudeCount = 0; isAccelIdle = false

@@ -2,6 +2,7 @@ package com.watchaibo.util
 
 import android.content.Context
 import android.util.Log
+import com.watchaibo.BuildConfig
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileWriter
@@ -29,9 +30,12 @@ object WatchAiboLogger {
     private const val LOG_FILE_NAME = "watchaibo_log.txt"
     private const val LOG_PREV_FILE_NAME = "watchaibo_log_prev.txt"
     private const val MAX_FILE_SIZE_BYTES = 1_000_000L  // 1MB
-    private const val FILE_LOG_MIN_LEVEL = 1  // 0=ALL, 1=DEBUG 이상, 2=INFO 이상
+    // Release 빌드에서는 INFO 이상만 파일 기록 (센서/애니메이션 DEBUG 로그 제외)
+    private val FILE_LOG_MIN_LEVEL = if (BuildConfig.DEBUG) 1 else 2  // 0=ALL, 1=DEBUG 이상, 2=INFO 이상
+    private const val FLUSH_INTERVAL_LINES = 50  // N줄마다 flush (BufferedWriter 8KB 버퍼 활용)
 
     private var writer: BufferedWriter? = null
+    private var linesSinceFlush = 0
     private var logFile: File? = null
     private var prevLogFile: File? = null
     private var isFileLoggingEnabled = false
@@ -121,6 +125,7 @@ object WatchAiboLogger {
                 writer?.close()
             } catch (_: Exception) {}
             writer = null
+            linesSinceFlush = 0
             isFileLoggingEnabled = false
         }
     }
@@ -129,12 +134,23 @@ object WatchAiboLogger {
 
     private fun writeToFile(level: String, tag: String, message: String) {
         if (!isFileLoggingEnabled) return
+        // 레벨 필터링: FILE_LOG_MIN_LEVEL 미만은 파일에 기록하지 않음
+        val levelValue = when (level) {
+            "D" -> 1; "I" -> 2; "W" -> 3; "E" -> 4; else -> 0
+        }
+        if (levelValue < FILE_LOG_MIN_LEVEL) return
         synchronized(lock) {
             try {
                 val timestamp = dateFormat.format(Date())
                 val line = "$timestamp $level/$APP_TAG:$tag: $message\n"
                 writer?.write(line)
-                writer?.flush()
+                linesSinceFlush++
+
+                // ERROR 이상은 즉시 flush, 그 외는 N줄마다 flush
+                if (levelValue >= 4 || linesSinceFlush >= FLUSH_INTERVAL_LINES) {
+                    writer?.flush()
+                    linesSinceFlush = 0
+                }
 
                 // 사이즈 로테이션 체크
                 checkRotation()
@@ -153,6 +169,7 @@ object WatchAiboLogger {
         try {
             writer?.flush()
             writer?.close()
+            linesSinceFlush = 0
 
             // 현재 파일 → prev 파일로 교체
             val prev = prevLogFile ?: return

@@ -79,6 +79,9 @@ class GazeCompositor {
 
     private val allLayers = listOf(idleGaze, tiltOffset, tapTarget, touchDrag, musicSway)
 
+    /** priority 내림차순으로 정렬된 레이어 캐시 (priority는 고정값이므로 한 번만 정렬) */
+    private val layersByPriorityDesc = allLayers.sortedByDescending { it.priority }
+
     private var speedMultiplier: Float = 1.0f
     private var accumulatedTimeMs: Long = 0L
     private var nextIdleLookTimeMs: Long = 0L
@@ -114,11 +117,11 @@ class GazeCompositor {
             layer.update(clamped, speedMultiplier)
         }
 
-        // 4) 합성: 최고 priority REPLACE 레이어가 base
+        // 4) 합성: 최고 priority REPLACE 레이어가 base (캐싱된 정렬 사용)
         var baseX = 0f
         var baseY = 0f
         var baseFound = false
-        for (layer in allLayers.sortedByDescending { it.priority }) {
+        for (layer in layersByPriorityDesc) {
             if (layer.blendMode == GazeBlendMode.REPLACE && layer.weight > 0f) {
                 baseX = layer.currentX * layer.weight
                 baseY = layer.currentY * layer.weight

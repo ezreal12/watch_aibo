@@ -24,7 +24,7 @@ class MusicModeController {
         private const val EXIT_TRANSITION_MS = 2000L
 
         // ── 비주얼라이저 ──
-        const val BAR_COUNT = 32
+        const val BAR_COUNT = 16
         private const val BAND_COUNT = 8
         private const val BAR_SMOOTHING = 0.3f
 
@@ -76,7 +76,7 @@ class MusicModeController {
     var isSquinting: Boolean = false
         private set
 
-    /** 비주얼라이저 바 진폭 데이터 (0~1, 32개) */
+    /** 비주얼라이저 바 진폭 데이터 (0~1, 16개) */
     val barAmplitudes: FloatArray = FloatArray(BAR_COUNT)
 
     // ── 내부 ──
@@ -258,9 +258,9 @@ class MusicModeController {
     // ── 비주얼라이저 바 ──
 
     /**
-     * 32개 비주얼라이저 바를 업데이트한다.
+     * 16개 비주얼라이저 바를 업데이트한다.
      *
-     * 8개 밴드를 Perlin noise로 생성한 뒤 32개 바로 보간하고,
+     * 8개 밴드를 Perlin noise로 생성한 뒤 16개 바로 보간하고,
      * 인접 바 간 스무딩을 적용한다.
      */
     private fun updateBars(rhythm: RhythmState, deltaTimeMs: Long) {
@@ -274,7 +274,7 @@ class MusicModeController {
             (base + noiseVal * BAR_NOISE_AMPLITUDE).coerceIn(0f, 1f) * t
         }
 
-        // 2) 8밴드 → 32바 보간
+        // 2) 8밴드 → 16바 보간
         val barsPerBand = BAR_COUNT.toFloat() / BAND_COUNT
         for (i in 0 until BAR_COUNT) {
             val bandPos = i / barsPerBand
