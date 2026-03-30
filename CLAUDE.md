@@ -359,6 +359,26 @@ using-superpowers
 - 하드코딩된 예외 처리 금지
 - 에러 메시지 정상 출력이 표준
 
+#### 🔴🔴 파일 로깅 (ADB 미연결 시 필수 디버깅 수단)
+
+**Wi-Fi(ADB)와 Bluetooth는 동시에 사용할 수 없으므로, BT 기능(음악 재생, 폰 연동 등) 테스트 시 logcat 수집이 불가능합니다.**
+이를 해결하기 위해 `WatchAiboLogger`는 logcat + 파일 듀얼 출력을 지원합니다.
+
+```
+파일 위치: /data/data/com.watchaibo/files/watchaibo_log.txt
+이전 파일: /data/data/com.watchaibo/files/watchaibo_log_prev.txt
+최대 크기: 1MB × 2파일 = 총 2MB
+
+로그 회수 (ADB 재연결 후):
+  adb pull /data/data/com.watchaibo/files/watchaibo_log.txt ./
+  adb pull /data/data/com.watchaibo/files/watchaibo_log_prev.txt ./
+```
+
+**규칙:**
+- BT 관련 기능 디버깅 시, logcat이 빈 경우 **반드시 파일 로그를 pull하여 분석**
+- "로그가 없다"는 이유로 디버깅을 포기하지 말 것 — 파일 로그가 항상 존재함
+- Claude가 로그 분석을 시도할 때: logcat 비어있으면 → 즉시 `adb pull` 시도
+
 ### 6. 웹 검색 규칙 (Tavily MCP 전용)
 
 #### 🔴 핵심 원칙: "Memory first, Tavily second, Always backup"
@@ -565,6 +585,21 @@ subagent-driven-development (단계별 순차)
 - **OS**: Wear OS 4 (Android 13, API 33)
 - **ADB 디바이스 ID**: `192.168.0.94` (Wi-Fi 환경에 따라 변동)
 - **ADB 연결 방식**: 무선 디버깅(Wireless Debugging) **전용** (USB 데이터 포트 없음)
+
+### 🔴🔴 Wi-Fi / Bluetooth 동시 사용 불가 — 디버깅 핵심 제약
+
+**ADB(Wi-Fi) 연결 중에는 Bluetooth를 꺼야 하고, Bluetooth 테스트 중에는 ADB 연결이 불가능합니다.**
+따라서 BT 관련 기능(음악 재생 감지, 폰 연동 등)을 테스트할 때는:
+1. Wi-Fi를 끄고 Bluetooth를 켜서 테스트
+2. 테스트 완료 후 Bluetooth를 끄고 Wi-Fi/ADB를 복구
+3. **파일 로그(`adb pull`)를 회수하여 분석** (logcat은 이 시점에 유실됨)
+
+```
+adb pull /data/data/com.watchaibo/files/watchaibo_log.txt ./
+adb pull /data/data/com.watchaibo/files/watchaibo_log_prev.txt ./
+```
+
+**이 제약을 무시하고 "logcat이 비어있다"며 로그 분석을 건너뛰는 것은 금지됩니다.**
 
 ### ⚠️ 핵심 제약사항 (반드시 숙지)
 
