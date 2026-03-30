@@ -57,7 +57,7 @@ class GazeLayerController(
 
 /**
  * 다중 레이어를 합성하여 최종 시선 좌표를 생성하는 컴포지터.
- * 레이어: idleGaze(REPLACE,p0), tiltOffset(ADDITIVE), tapTarget(REPLACE,p5), touchDrag(REPLACE,p10)
+ * 레이어: idleGaze(REPLACE,p0), tiltOffset(ADDITIVE,p0), tapTarget(REPLACE,p5), touchDrag(REPLACE,p10), musicSway(ADDITIVE,p0)
  * 합성: 최고 priority REPLACE가 base → ADDITIVE 합산 → clamp(-1,1)
  */
 class GazeCompositor {
@@ -75,8 +75,9 @@ class GazeCompositor {
     val tiltOffset = GazeLayerController(lerpSpeed = 0.15f, blendMode = GazeBlendMode.ADDITIVE, priority = 0)
     val tapTarget = GazeLayerController(lerpSpeed = 0.12f, blendMode = GazeBlendMode.REPLACE, priority = 5)
     val touchDrag = GazeLayerController(lerpSpeed = 0.25f, blendMode = GazeBlendMode.REPLACE, priority = 10)
+    val musicSway = GazeLayerController(lerpSpeed = 0.20f, blendMode = GazeBlendMode.ADDITIVE, priority = 0)
 
-    private val allLayers = listOf(idleGaze, tiltOffset, tapTarget, touchDrag)
+    private val allLayers = listOf(idleGaze, tiltOffset, tapTarget, touchDrag, musicSway)
 
     private var speedMultiplier: Float = 1.0f
     private var accumulatedTimeMs: Long = 0L
