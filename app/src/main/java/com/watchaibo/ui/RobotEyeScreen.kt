@@ -1,5 +1,7 @@
 package com.watchaibo.ui
 
+import android.content.Context
+import android.media.AudioManager
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -28,6 +30,8 @@ import com.watchaibo.engine.EmotionEngine
 import com.watchaibo.engine.ExpressionCompositor
 import com.watchaibo.engine.GazeCompositor
 import com.watchaibo.engine.IdleLifeController
+import com.watchaibo.engine.MusicModeController
+import com.watchaibo.service.MusicNotificationListener
 import com.watchaibo.input.SensorEventListener
 import com.watchaibo.input.SensorHandler
 import com.watchaibo.input.TouchEventListener
@@ -43,16 +47,14 @@ import com.watchaibo.power.PowerProfileManager
 import com.watchaibo.renderer.AmbientEyeRenderer
 import com.watchaibo.renderer.EyeBounds
 import com.watchaibo.renderer.EyeRenderer
+import com.watchaibo.renderer.MusicVisualizerRenderer
 import com.watchaibo.util.WatchAiboLogger
 import kotlinx.coroutines.delay
 import kotlin.random.Random
 
-// ──────────────────────────────────────────────────────────
 // RobotEyeScreen - 모든 컴포넌트를 통합하는 메인 Composable
-// ──────────────────────────────────────────────────────────
 
 private const val TAG = "RobotEyeScreen"
-
 private const val CROWN_SCALE_SENSITIVITY = 0.002f
 private const val MIN_EYE_SCALE = 0.5f
 private const val MAX_EYE_SCALE = 1.5f
@@ -74,7 +76,6 @@ fun RobotEyeScreen(
     val context = LocalContext.current
 
     // ── 1. 컨트롤러 초기화 ──
-
     val blinkController = remember { BlinkController() }
     val gazeCompositor = remember { GazeCompositor() }
     val emotionEngine = remember { EmotionEngine() }
@@ -82,9 +83,9 @@ fun RobotEyeScreen(
     val powerProfileManager = remember { PowerProfileManager() }
     val frameRateController = remember { FrameRateController() }
     val idleLifeController = remember { IdleLifeController() }
+    val musicModeController = remember { MusicModeController() }
 
     // ── 2. 합성 상태 ──
-
     var eyeState by remember { mutableStateOf(EyeState()) }
     var eyeScale by remember { mutableFloatStateOf(1.0f) }
     val bounceAnimatable = remember { Animatable(0f) }
@@ -99,17 +100,11 @@ fun RobotEyeScreen(
     var isDeviceWearing by remember { mutableStateOf(true) }
     var lastEyeBounds by remember { mutableStateOf(EyeBounds()) }
 
-    // OLED 블랙스크린 절전
-    var isScreenSleeping by remember { mutableStateOf(false) }
-
-    // 탭 SURPRISED → HAPPY 전환용 타이머
-    var tapSurprisedTimeMs by remember { mutableStateOf(0L) }
-
-    // 드래그 종료 감지용
-    var lastDragTimeMs by remember { mutableStateOf(0L) }
+    var isScreenSleeping by remember { mutableStateOf(false) }       // OLED 블랙스크린 절전
+    var tapSurprisedTimeMs by remember { mutableStateOf(0L) }       // 탭 SURPRISED→HAPPY 타이머
+    var lastDragTimeMs by remember { mutableStateOf(0L) }           // 드래그 종료 감지용
 
     // ── 3. 터치 이벤트 리스너 ──
-
     val touchListener = remember {
         object : TouchEventListener {
             override fun onTap(x: Float, y: Float) {
@@ -164,7 +159,6 @@ fun RobotEyeScreen(
     }
 
     // ── 4. 센서 이벤트 리스너 ──
-
     val sensorListener = remember {
         object : SensorEventListener {
             override fun onTiltChanged(tiltX: Float, tiltY: Float) {
@@ -235,7 +229,6 @@ fun RobotEyeScreen(
     }
 
     // ── 5. 핸들러 인스턴스 ──
-
     val touchHandler = remember {
         TouchHandler(
             listener = touchListener,
@@ -245,7 +238,6 @@ fun RobotEyeScreen(
     val sensorHandler = remember { SensorHandler(context, sensorListener) }
 
     // ── 6. 라이프사이클: 센서 시작/정지 ──
-
     DisposableEffect(sensorHandler) {
         WatchAiboLogger.i(TAG, "센서 핸들러 시작")
         sensorHandler.start()
@@ -271,8 +263,20 @@ fun RobotEyeScreen(
         }
     }
 
-    // ── 7. 바운스 애니메이션 (걸음 감지) ──
+    // ── 7. 음악 재생 감지 (하이브리드: NotificationListener + AudioManager 폴백) ──
+    LaunchedEffect(Unit) {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        while (true) {
+            // 1순위: NotificationListenerService (BT 폰 음악 감지)
+            // 2순위: AudioManager.isMusicActive (워치 로컬 음악 감지)
+            val isPlaying = MusicNotificationListener.isMusicPlaying
+                || audioManager.isMusicActive
+            musicModeController.setMusicPlaying(isPlaying)
+            delay(1500L)
+        }
+    }
 
+    // ── 8. 바운스 애니메이션 (걸음 감지) ──
     LaunchedEffect(lastStepTimeMs) {
         if (lastStepTimeMs > 0L) {
             bounceAnimatable.animateTo(
@@ -286,8 +290,7 @@ fun RobotEyeScreen(
         }
     }
 
-    // ── 8. 메인 프레임 루프 ──
-
+    // ── 9. 메인 프레임 루프 ──
     LaunchedEffect(Unit) {
         WatchAiboLogger.i(TAG, "프레임 루프 시작")
         var previousFrameTimeMs = 0L
@@ -405,23 +408,46 @@ fun RobotEyeScreen(
                     )
 
                     if (animLevel == AnimationLevel.FULL || animLevel == AnimationLevel.REDUCED) {
-                        idleLifeController.consumeSparkEmotion()?.let { sparkEmotion ->
-                            emotionEngine.setEmotion(
-                                emotion = sparkEmotion,
-                                trigger = "Idle 감정 스파크",
-                                priority = EmotionEngine.EmotionPriority.BEHAVIOR
-                            )
-                        }
-                        idleLifeController.consumePersonalityEmotion()?.let { personalityEmotion ->
-                            emotionEngine.setEmotion(
-                                emotion = personalityEmotion,
-                                trigger = "성격 기본 감정",
-                                priority = EmotionEngine.EmotionPriority.BEHAVIOR
-                            )
+                        // 음악 모드 활성 시 스파크/성격 감정은 소비만 하고 무시
+                        if (musicModeController.isActive) {
+                            idleLifeController.consumeSparkEmotion()
+                            idleLifeController.consumePersonalityEmotion()
+                        } else {
+                            idleLifeController.consumeSparkEmotion()?.let { sparkEmotion ->
+                                emotionEngine.setEmotion(
+                                    emotion = sparkEmotion,
+                                    trigger = "Idle 감정 스파크",
+                                    priority = EmotionEngine.EmotionPriority.BEHAVIOR
+                                )
+                            }
+                            idleLifeController.consumePersonalityEmotion()?.let { personalityEmotion ->
+                                emotionEngine.setEmotion(
+                                    emotion = personalityEmotion,
+                                    trigger = "성격 기본 감정",
+                                    priority = EmotionEngine.EmotionPriority.BEHAVIOR
+                                )
+                            }
                         }
                     }
                 } else {
                     idleLifeController.isEnabled = false
+                }
+
+                // 10.5) 음악 모드 업데이트
+                musicModeController.update(currentTimeMs, deltaTimeMs)
+                val currentEmotion = emotionEngine.currentEmotion
+                if (musicModeController.isActive && currentEmotion == Emotion.NEUTRAL) {
+                    emotionEngine.setEmotion(Emotion.GROOVE, trigger = "음악 재생 감지")
+                }
+                if (!musicModeController.isActive && currentEmotion == Emotion.GROOVE) {
+                    emotionEngine.setEmotion(Emotion.NEUTRAL, trigger = "음악 정지")
+                }
+                // 음악 모드 시선 스윙
+                if (musicModeController.isActive) {
+                    gazeCompositor.musicSway.setTarget(musicModeController.swayX, musicModeController.swayY)
+                    gazeCompositor.musicSway.weight = musicModeController.transitionProgress
+                } else {
+                    gazeCompositor.musicSway.weight = 0f
                 }
 
                 // 11) 어지러움
@@ -454,24 +480,39 @@ fun RobotEyeScreen(
                 val isAnimating = blinkProgress > 0f ||
                     !gazeCompositor.hasArrived() ||
                     isDizzyActive ||
-                    bounceAnimatable.isRunning
+                    bounceAnimatable.isRunning ||
+                    musicModeController.transitionProgress > 0f
                 frameRateController.setAnimating(isAnimating, currentTimeMs)
 
                 // ── EyeState 합성 (ExpressionCompositor 레이어 합성) ──
+                val isInTouchEmotion = activeEmotion != Emotion.NEUTRAL && activeEmotion != Emotion.GROOVE
                 val compositeExpr = ExpressionCompositor.composite(
                     base = emotionState.expression,
                     microOpenness = idleLifeController.microOpennessOffset,
                     microHeight = idleLifeController.microHeightOffset,
                     blinkProgress = blinkProgress,
-                    eyeScale = eyeScale
+                    eyeScale = eyeScale,
+                    musicScalePulse = if (musicModeController.isActive && !isInTouchEmotion)
+                        musicModeController.eyeScalePulse else 0f,
+                    musicOpennessPulse = if (musicModeController.isActive && !isInTouchEmotion)
+                        musicModeController.eyeScalePulse * 0.3f else 0f
                 )
+                // Squint 후처리 — 비트 강박에서 눈 가늘게 감기
+                val displayExpr = if (musicModeController.isSquinting && !isInTouchEmotion) {
+                    compositeExpr.copy(eyeOpenness = compositeExpr.eyeOpenness * 0.35f)
+                } else {
+                    compositeExpr
+                }
+                // 글로우 펄스: 음악 비트에 맞춰 글로우 강도 증가
+                val musicGlow = if (musicModeController.isActive && !isInTouchEmotion)
+                    musicModeController.glowPulse else 0f
                 eyeState = EyeState(
-                    expression = compositeExpr,
+                    expression = displayExpr,
                     emotion = activeEmotion,
                     gazeX = gazeX,
                     gazeY = gazeY,
                     blinkProgress = blinkProgress,
-                    glowIntensity = profile.glowIntensity,
+                    glowIntensity = (profile.glowIntensity + musicGlow).coerceIn(0f, 1f),
                     glowColor = emotionState.glowColor,
                     specialEffect = currentSpecialEffect,
                     isInteracting = false,
@@ -488,8 +529,7 @@ fun RobotEyeScreen(
         }
     }
 
-    // ── 9. UI 렌더링 ──
-
+    // ── 10. UI 렌더링 ──
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
@@ -518,14 +558,20 @@ fun RobotEyeScreen(
                     eyeState = eyeState,
                     onEyeBoundsCalculated = { bounds -> lastEyeBounds = bounds }
                 )
+                // 비주얼라이저 (눈 위에 반투명 오버레이)
+                if (musicModeController.transitionProgress > 0f) {
+                    MusicVisualizerRenderer(
+                        barAmplitudes = musicModeController.barAmplitudes,
+                        glowColor = eyeState.glowColor,
+                        transitionProgress = musicModeController.transitionProgress
+                    )
+                }
             }
         }
     }
 }
 
-// ──────────────────────────────────────────────────────────
 // 내부 유틸리티 함수
-// ──────────────────────────────────────────────────────────
 
 private fun handleSpecialBehaviors(
     behaviorController: BehaviorController,
