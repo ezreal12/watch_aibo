@@ -68,6 +68,9 @@ dependencies {
     implementation("androidx.wear:wear-ongoing:1.1.0")
     implementation("com.google.android.horologist:horologist-compose-layout:0.6.20")
 
+    // Wear OS Watch Face
+    implementation("androidx.wear.watchface:watchface:1.2.1")
+
     // Lifecycle
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")

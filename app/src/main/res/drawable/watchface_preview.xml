@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Watch Aibo 워치페이스 프리뷰 - 검은 배경에 네온 로봇 눈 -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 검은 배경 (원형) -->
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="#FF000000" />
+            <size android:width="300dp" android:height="300dp" />
+        </shape>
+    </item>
+    <!-- 왼쪽 눈 (네온 스카이블루) -->
+    <item
+        android:left="65dp"
+        android:top="115dp"
+        android:right="170dp"
+        android:bottom="115dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#FF7EE8FA" />
+            <corners android:radius="20dp" />
+        </shape>
+    </item>
+    <!-- 오른쪽 눈 (네온 스카이블루) -->
+    <item
+        android:left="170dp"
+        android:top="115dp"
+        android:right="65dp"
+        android:bottom="115dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#FF7EE8FA" />
+            <corners android:radius="20dp" />
+        </shape>
+    </item>
+</layer-list>
