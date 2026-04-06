@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
 import androidx.wear.ambient.AmbientLifecycleObserver
+import com.watchaibo.service.KeepAliveService
 import com.watchaibo.ui.RobotEyeScreen
 import com.watchaibo.util.WatchAiboLogger
 
@@ -51,6 +52,9 @@ class MainActivity : ComponentActivity() {
         //  화면을 항상 켜둬서 눈이 항상 보이도록 함. 배터리 절약은 동적 FPS/센서 정책으로 대응)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WatchAiboLogger.d(TAG, "FLAG_KEEP_SCREEN_ON 설정 (Ambient 대신 상시 화면 유지)")
+
+        // KeepAliveService 시작 - 프로세스 생존율 향상 + OngoingActivity
+        KeepAliveService.start(this)
 
         ambientObserver = AmbientLifecycleObserver(this, ambientCallback)
         lifecycle.addObserver(ambientObserver)
