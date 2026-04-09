@@ -254,7 +254,7 @@ using-superpowers → refactoring-workflow
 ```
 ---
 
-## 🔴🔴🔴 TicWatch Pro 5 Enduro ADB 연결 가이드 (최우선 참조)
+## TicWatch Pro 5 Enduro ADB 연결 가이드
 
 ### 디바이스 정보
 - **모델**: TicWatch Pro 5 Enduro (코드명: dace)
@@ -262,20 +262,18 @@ using-superpowers → refactoring-workflow
 - **ADB 디바이스 ID**: `192.168.0.94` (Wi-Fi 환경에 따라 변동)
 - **ADB 연결 방식**: 무선 디버깅(Wireless Debugging) **전용** (USB 데이터 포트 없음)
 
-### 🔴🔴 Wi-Fi / Bluetooth 동시 사용 불가 — 디버깅 핵심 제약
+### Wi-Fi / Bluetooth 동시 사용 가능 (2026-04-09 실측 확인)
 
-**ADB(Wi-Fi) 연결 중에는 Bluetooth를 꺼야 하고, Bluetooth 테스트 중에는 ADB 연결이 불가능합니다.**
-따라서 BT 관련 기능(음악 재생 감지, 폰 연동 등)을 테스트할 때는:
-1. Wi-Fi를 끄고 Bluetooth를 켜서 테스트
-2. 테스트 완료 후 Bluetooth를 끄고 Wi-Fi/ADB를 복구
-3. **파일 로그(`adb pull`)를 회수하여 분석** (logcat은 이 시점에 유실됨)
+**Wear OS 4 (Android 13) 기반 TicWatch Pro 5 Enduro에서는 WiFi + BT 동시 사용이 가능합니다.**
+- BT가 폰(Galaxy S25 Ultra)에 Connected 상태에서 WiFi도 Connected 유지
+- ADB 무선 디버깅(WiFi)과 BT Wearable Data Layer 통신 동시 수행 가능
+- "BT ON → WiFi OFF"는 **구형 Wear OS (1.x/2.x)의 동작**이며, Wear OS 3+ 에서는 해당 없음
 
+**파일 로깅은 여전히 유용합니다** (logcat 버퍼 유실 대비):
 ```
 adb pull /data/data/com.watchaibo/files/watchaibo_log.txt ./
 adb pull /data/data/com.watchaibo/files/watchaibo_log_prev.txt ./
 ```
-
-**이 제약을 무시하고 "logcat이 비어있다"며 로그 분석을 건너뛰는 것은 금지됩니다.**
 
 ### ⚠️ 핵심 제약사항 (반드시 숙지)
 
@@ -286,17 +284,14 @@ adb pull /data/data/com.watchaibo/files/watchaibo_log_prev.txt ./
 2. **무선 디버깅 자동 꺼짐 (알려진 버그)**
    - Google Issue Tracker #270105913에 보고된 알려진 버그
    - 세션 중 랜덤하게 꺼짐 (수초~수분 이내)
-   - 블루투스 COMPANION_PROXY가 Wi-Fi를 끄면서 더 심함
+   - `adb tcpip 5555`로 고정 포트 전환하면 무선 디버깅 토글과 무관하게 유지됨
 
-3. **🔴🔴 Wi-Fi 끊김 근본 원인: COMPANION_PROXY (2026-03-26 확인)**
-   - **블루투스가 켜져 있으면** Wear OS가 폰과 COMPANION_PROXY(BT 프록시)로 연결됨
-   - 이 프록시가 INTERNET capability를 제공 → 시스템이 "Wi-Fi 불필요" 판단 → **Wi-Fi 자동 끔**
-   - **워치 Quick Settings에서 BT를 꺼도 Companion 서비스가 자동으로 다시 켬!**
-   - **반드시 ADB로 `svc bluetooth disable`을 실행해야 BT가 완전히 꺼짐**
-   - `auto_wifi`, `wifi_sleep_policy` 등 설정을 바꿔도 **BT가 켜져 있으면 무의미**
+3. **Wi-Fi 끊김 방지 설정 (안정성 향상용)**
+   - Wi-Fi 절전 설정을 비활성화하면 연결 안정성이 향상됨
+   - 충전기 위 + Stay awake ON 조합이 가장 안정적
    - **5GHz Wi-Fi 미지원** (2.4GHz만)
 
-### 🟢 APK 설치 절차 (빠르게 수행해야 함!)
+### 🟢 APK 설치 절차
 
 ```
 === 워치 준비 (사용자) ===
@@ -308,34 +303,31 @@ Step 4: "페어링 코드로 기기 페어링" 탭 → 6자리 코드 + 페어�
 === ADB 연결 (Claude) - 즉시 실행! ===
 Step 5: adb pair <페어링IP>:<페어링포트> <6자리코드>
 Step 6: adb connect <연결IP>:<연결포트>    ← 무선 디버깅 메인 화면의 포트
-Step 7: adb -s <DEVICE> tcpip 5555         ← 🔴 핵심! 고정 포트 전환
+Step 7: adb -s <DEVICE> tcpip 5555         ← 핵심! 고정 포트 전환
 Step 8: adb connect <IP>:5555              ← 고정 포트로 재연결
 
-=== 🔴 Wi-Fi 안정화 (tcpip 전환 직후 반드시 실행!) ===
-Step 9:  adb -s <IP>:5555 shell svc bluetooth disable
-Step 10: adb -s <IP>:5555 shell settings put global bluetooth_on 0
-Step 11: adb -s <IP>:5555 shell svc wifi enable
-Step 12: adb -s <IP>:5555 shell settings put global auto_wifi 0
-Step 13: adb -s <IP>:5555 shell settings put global wifi_power_save 0
-Step 14: adb -s <IP>:5555 shell settings put global wifi_sleep_policy 2
-  ※ Step 9-10이 가장 중요! BT를 끄지 않으면 COMPANION_PROXY가 Wi-Fi를 끔
+=== Wi-Fi 안정화 (선택 — 연결이 불안정할 때만) ===
+Step 9:  adb -s <IP>:5555 shell svc wifi enable
+Step 10: adb -s <IP>:5555 shell settings put global auto_wifi 0
+Step 11: adb -s <IP>:5555 shell settings put global wifi_power_save 0
+Step 12: adb -s <IP>:5555 shell settings put global wifi_sleep_policy 2
+  ※ BT를 끌 필요 없음 — WiFi + BT 동시 사용 가능
 
 === APK 설치 ===
-Step 15: adb -s <IP>:5555 push app.apk /data/local/tmp/
-Step 16: adb -s <IP>:5555 shell pm install -r /data/local/tmp/app.apk
+Step 13: adb -s <IP>:5555 push app.apk /data/local/tmp/
+Step 14: adb -s <IP>:5555 shell pm install -r /data/local/tmp/app.apk
 ```
 
-### 🔴 `adb tcpip 5555` 가 핵심인 이유
+### `adb tcpip 5555` 가 핵심인 이유
 
 무선 디버깅으로 연결 → `adb tcpip 5555` 실행 → ADB 데몬이 5555 포트로 리스닝 시작.
 **이후 무선 디버깅 토글이 꺼져도 ADB 연결이 유지됨.**
 워치가 재부팅되지 않는 한 5555 포트가 유지되므로 안정적으로 작업 가능.
 
 **⚠️ 단, tcpip 5555는 ADB 데몬 포트만 열 뿐 Wi-Fi 자체를 유지하지 않음.**
-Wi-Fi가 꺼지면 TCP 연결도 끊기므로, 반드시 아래 조건을 충족해야 함:
+Wi-Fi가 꺼지면 TCP 연결도 끊기므로, 안정성을 위해 아래 조건을 권장:
 - 충전기 위에 올려놓기
-- **🔴 ADB로 `svc bluetooth disable` 실행 (Quick Settings에서 끄는 것만으로는 불충분!)**
-- ADB로 Wi-Fi 절전 설정 전부 비활성화 (위 Step 9-14 참조)
+- Wi-Fi 절전 설정 비활성화 (위 Step 9-12 참조)
 - "충전 중 화면 켜진 상태 유지(Stay awake)" ON
 
 ### 🟢🟢🟢 keepalive 스크립트 (필수 실행!)

@@ -71,8 +71,9 @@ class EmotionEngine(
     /** 현재 감정의 우선순위 */
     private var currentPriority: EmotionPriority = EmotionPriority.BASE
 
-    /** 현재 감정의 트리거 설명 */
-    private var currentTrigger: String = "초기화"
+    /** 현재 감정의 트리거 설명 (외부에서 감정 원인 판별용으로 읽기 가능) */
+    var currentTrigger: String = "초기화"
+        private set
 
     // --- 전환 상태 ---
 

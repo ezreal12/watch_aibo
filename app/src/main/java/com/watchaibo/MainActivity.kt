@@ -6,8 +6,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
 import androidx.wear.ambient.AmbientLifecycleObserver
+import com.watchaibo.phone.PhoneConnectionManager
 import com.watchaibo.service.KeepAliveService
-import com.watchaibo.ui.RobotEyeScreen
+import com.watchaibo.ui.WatchAiboNavigation
 import com.watchaibo.util.WatchAiboLogger
 
 class MainActivity : ComponentActivity() {
@@ -56,18 +57,21 @@ class MainActivity : ComponentActivity() {
         // KeepAliveService 시작 - 프로세스 생존율 향상 + OngoingActivity
         KeepAliveService.start(this)
 
+        // PhoneConnectionManager 초기화 - 폰 연결 상태 폴링 시작
+        PhoneConnectionManager.init(applicationContext)
+
         ambientObserver = AmbientLifecycleObserver(this, ambientCallback)
         lifecycle.addObserver(ambientObserver)
         WatchAiboLogger.d(TAG, "AmbientLifecycleObserver 등록 완료")
 
         setContent {
-            RobotEyeScreen(
+            WatchAiboNavigation(
                 isAmbient = isAmbient.value,
                 isLowBitAmbient = isLowBitAmbient.value,
                 burnInProtectionRequired = burnInProtectionRequired.value
             )
         }
-        WatchAiboLogger.i(TAG, "setContent 완료 - RobotEyeScreen 로드됨")
+        WatchAiboLogger.i(TAG, "setContent 완료 - WatchAiboNavigation 로드됨")
     }
 
     override fun onResume() {

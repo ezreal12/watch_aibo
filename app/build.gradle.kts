@@ -76,6 +76,12 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
 
+    // Wearable Data Layer
+    implementation("com.google.android.gms:play-services-wearable:18.2.0")
+
+    // Coroutines Play Services (Task.await())
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.7.3")
+
     // Debug
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

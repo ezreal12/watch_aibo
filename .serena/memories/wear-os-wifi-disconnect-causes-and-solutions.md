@@ -1,54 +1,45 @@
-# Wear OS Wi-Fi 끊김 근본 원인 및 해결방법 (TicWatch Pro 5 Enduro)
+# Wear OS Wi-Fi 끊김 원인 및 해결방법 (TicWatch Pro 5 Enduro)
 
-## 근본 원인: COMPANION_PROXY (블루투스 → 폰 프록시)
+> **2026-04-09 업데이트**: WiFi + BT 동시 사용 가능 확인. COMPANION_PROXY가 WiFi를 꺼버린다는
+> 이전 기록은 Wear OS 4 (Android 13)에서 재현되지 않음. 아래 내용은 참고용으로 보존.
 
-**블루투스가 켜져 있으면**, Wear OS는 폰과 **COMPANION_PROXY**로 연결된다.
-이 프록시가 INTERNET capability를 제공하므로, 시스템은 **"Wi-Fi가 불필요"**라고 판단하고 끈다.
+## Wi-Fi 끊김 가능 원인 (Wear OS 4에서의 일반적 원인)
 
-### 증거 (dumpsys connectivity):
-```
-NetworkAgentInfo{COMPANION_PROXY CONNECTED Transports: BLUETOOTH 
-Capabilities: NOT_METERED&INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED}
-```
+1. **화면 잠금/절전 모드**: 화면이 꺼지면 Wi-Fi가 절전에 들어갈 수 있음
+2. **Wi-Fi 자동 전환 설정**: `auto_wifi` 설정이 활성화되어 있으면 불안정할 수 있음
+3. **무선 디버깅 토글 자동 꺼짐**: Google Issue Tracker #270105913 알려진 버그
 
-- `com.mobvoi.wear.refsysui` (Mobvoi System UI)가 INTERNET을 BLUETOOTH로 요청
-- 시스템이 BT 프록시로 만족시키므로 Wi-Fi를 끔
-- `auto_wifi=0`, `wifi_sleep_policy=2` 등 설정을 바꿔도 **BT가 켜져 있으면 무의미**
+## ~~COMPANION_PROXY 관련 (이전 기록 — 2026-04-09 재현 불가)~~
 
-### 사용자가 "블루투스를 껐다"고 해도 꺼지지 않는 이유:
-- 워치 Quick Settings에서 BT를 끄면 잠시 후 Companion 서비스가 자동으로 다시 켤 수 있음
-- 또는 무선 디버깅 활성화 과정에서 BT가 자동 재활성화될 수 있음
+이전에 "BT COMPANION_PROXY가 WiFi를 끈다"고 기록했으나, 2026-04-09 실측에서
+BT Connected + WiFi Connected 동시 작동이 확인됨. COMPANION_PROXY가 WiFi를 강제로
+끄는 동작은 Wear OS 4에서 재현되지 않음.
 
-## 해결 방법 (ADB로 강제 적용)
+## 해결 방법 (Wi-Fi 안정성 향상)
 
-### 필수 (연결 직후 즉시 실행):
+### 권장 (연결 안정성 향상용):
 ```bash
-# 1. 블루투스 강제 비활성화 (가장 중요!)
-adb shell svc bluetooth disable
-adb shell settings put global bluetooth_on 0
-
-# 2. Wi-Fi 강제 활성화
+# 1. Wi-Fi 강제 활성화
 adb shell svc wifi enable
 
-# 3. Wi-Fi 절전 전부 비활성화
+# 2. Wi-Fi 절전 비활성화
 adb shell settings put global auto_wifi 0
 adb shell settings put global wifi_power_save 0
 adb shell settings put global wifi_sleep_policy 2
 adb shell settings put global wifi_scan_always_enabled 1
 adb shell settings put global wifi_wakeup_enabled 1
 
-# 4. 고정 포트 전환
+# 3. 고정 포트 전환 (무선 디버깅 토글과 무관하게 ADB 유지)
 adb tcpip 5555
 adb connect <IP>:5555
 ```
 
-### 검증:
-```bash
-# COMPANION_PROXY가 사라졌는지 확인
-adb shell dumpsys connectivity | grep COMPANION_PROXY
-# WIFI CONNECTED가 주 네트워크인지 확인
-adb shell dumpsys connectivity | grep 'WIFI CONNECTED'
-```
+### 물리적 조건:
+- 충전기 위에 올려놓기
+- "충전 중 화면 켜진 상태 유지(Stay awake)" ON
+
+### ~~BT 강제 비활성화~~ → 불필요 (2026-04-09 확인)
+BT를 끌 필요 없음. WiFi + BT 동시 사용 가능.
 
 ## Wi-Fi 관련 설정값 정리
 
@@ -59,10 +50,3 @@ adb shell dumpsys connectivity | grep 'WIFI CONNECTED'
 | wifi_sleep_policy | 2 | 화면 꺼져도 Wi-Fi 유지 |
 | wifi_scan_always_enabled | 1 | 항상 스캔 |
 | wifi_wakeup_enabled | 1 | 자동 재연결 |
-| bluetooth_on | 0 | BT 끔 (핵심!) |
-
-## CLAUDE.md 가이드 업데이트 필요 사항
-기존 가이드에서 "블루투스 끄기"만 언급했으나, 실제로는:
-- Quick Settings에서 끄는 것만으로는 불충분
-- **ADB로 `svc bluetooth disable` + `settings put global bluetooth_on 0` 필수**
-- 연결 직후 바로 실행해야 함 (무선 디버깅 페어링 → 연결 → tcpip 5555 → BT 끄기)

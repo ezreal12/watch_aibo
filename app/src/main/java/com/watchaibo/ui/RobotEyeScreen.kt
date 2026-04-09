@@ -9,9 +9,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -19,15 +21,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import com.watchaibo.behavior.BehaviorController
 import com.watchaibo.engine.BlinkController
 import com.watchaibo.engine.EmotionEngine
+import com.watchaibo.engine.EmotionEngineHolder
 import com.watchaibo.engine.ExpressionCompositor
 import com.watchaibo.engine.GazeCompositor
 import com.watchaibo.engine.IdleLifeController
@@ -39,9 +44,11 @@ import com.watchaibo.input.TouchEventListener
 import com.watchaibo.input.TouchHandler
 import com.watchaibo.input.watchAiboCrownInput
 import com.watchaibo.input.watchAiboTouchInput
+import com.watchaibo.notification.NotificationRepository
 import com.watchaibo.model.Emotion
 import com.watchaibo.model.EyeState
 import com.watchaibo.model.SpecialEffect
+import com.watchaibo.phone.PhoneConnectionManager
 import com.watchaibo.power.AnimationLevel
 import com.watchaibo.power.FrameRateController
 import com.watchaibo.power.PowerProfileManager
@@ -52,8 +59,6 @@ import com.watchaibo.renderer.MusicVisualizerRenderer
 import com.watchaibo.util.WatchAiboLogger
 import kotlinx.coroutines.delay
 import kotlin.random.Random
-
-// RobotEyeScreen - 모든 컴포넌트를 통합하는 메인 Composable
 
 private const val TAG = "RobotEyeScreen"
 private const val CROWN_SCALE_SENSITIVITY = 0.002f
@@ -73,7 +78,8 @@ private const val PSEUDO_AMBIENT_DELAY_MS = 300_000L  // 5분 무상호작용 �
 fun RobotEyeScreen(
     isAmbient: Boolean = false,
     isLowBitAmbient: Boolean = false,
-    burnInProtectionRequired: Boolean = false
+    burnInProtectionRequired: Boolean = false,
+    onNotificationTap: () -> Unit = {}
 ) {
     val context = LocalContext.current
 
@@ -81,11 +87,14 @@ fun RobotEyeScreen(
     val blinkController = remember { BlinkController() }
     val gazeCompositor = remember { GazeCompositor() }
     val emotionEngine = remember { EmotionEngine() }
+    EmotionEngineHolder.engine = emotionEngine
     val behaviorController = remember { BehaviorController() }
     val powerProfileManager = remember { PowerProfileManager() }
     val frameRateController = remember { FrameRateController() }
     val idleLifeController = remember { IdleLifeController() }
     val musicModeController = remember { MusicModeController() }
+
+    val isPhoneConnected by PhoneConnectionManager.isPhoneConnected.collectAsState()
 
     // ── 2. 합성 상태 ──
     var eyeState by remember { mutableStateOf(EyeState()) }
@@ -258,7 +267,6 @@ fun RobotEyeScreen(
             sensorHandler.stop()
         }
     }
-
     // ── Ambient 모드 전환 처리 ──
     LaunchedEffect(isAmbient) {
         frameRateController.setAmbient(isAmbient)
@@ -275,13 +283,10 @@ fun RobotEyeScreen(
         }
     }
 
-    // ── 7. 음악 재생 감지 (하이브리드: NotificationListener + AudioManager 폴백) ──
-    // 동적 폴링: 음악 재생 중 3초 / 미재생 시 10초 (배터리 절약)
+    // ── 7. 음악 재생 감지 ──
     LaunchedEffect(Unit) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         while (true) {
-            // 1순위: NotificationListenerService (BT 폰 음악 감지)
-            // 2순위: AudioManager.isMusicActive (워치 로컬 음악 감지)
             val isPlaying = MusicNotificationListener.isMusicPlaying
                 || audioManager.isMusicActive
             musicModeController.setMusicPlaying(isPlaying)
@@ -345,6 +350,25 @@ fun RobotEyeScreen(
                         priority = EmotionEngine.EmotionPriority.BEHAVIOR
                     )
                     currentSpecialEffect = SpecialEffect.DEAD_EYES
+                }
+
+                // 0.5) 폰 미연결 시 ANGRY 강제, 연결 시 HAPPY 전환
+                if (!isPhoneConnected) {
+                    if (emotionEngine.currentEmotion != Emotion.ANGRY) {
+                        emotionEngine.setEmotion(
+                            emotion = Emotion.ANGRY,
+                            trigger = "폰 미연결",
+                            priority = EmotionEngine.EmotionPriority.BEHAVIOR
+                        )
+                    }
+                } else if (emotionEngine.currentEmotion == Emotion.ANGRY &&
+                    emotionEngine.currentTrigger == "폰 미연결"
+                ) {
+                    emotionEngine.setEmotion(
+                        emotion = Emotion.HAPPY,
+                        trigger = "폰 연결 복구",
+                        priority = EmotionEngine.EmotionPriority.BEHAVIOR
+                    )
                 }
 
                 // 1) 깜빡임
@@ -411,57 +435,17 @@ fun RobotEyeScreen(
                     handleSpecialBehaviors(behaviorController, blinkController, emotionEngine, gazeCompositor)
                 }
 
-                // 10) Idle Life 업데이트
-                if (animLevel != AnimationLevel.STATIC && animLevel != AnimationLevel.DEAD) {
-                    idleLifeController.isEnabled = true
-                    idleLifeController.update(
-                        currentTimeMs = currentTimeMs,
-                        isCurrentlyInEmotion = emotionEngine.currentEmotion != Emotion.NEUTRAL,
-                        baseEmotion = params.baseEmotion
-                    )
-
-                    if (animLevel == AnimationLevel.FULL || animLevel == AnimationLevel.REDUCED) {
-                        // 음악 모드 활성 시 스파크/성격 감정은 소비만 하고 무시
-                        if (musicModeController.isActive) {
-                            idleLifeController.consumeSparkEmotion()
-                            idleLifeController.consumePersonalityEmotion()
-                        } else {
-                            idleLifeController.consumeSparkEmotion()?.let { sparkEmotion ->
-                                emotionEngine.setEmotion(
-                                    emotion = sparkEmotion,
-                                    trigger = "Idle 감정 스파크",
-                                    priority = EmotionEngine.EmotionPriority.BEHAVIOR
-                                )
-                            }
-                            idleLifeController.consumePersonalityEmotion()?.let { personalityEmotion ->
-                                emotionEngine.setEmotion(
-                                    emotion = personalityEmotion,
-                                    trigger = "성격 기본 감정",
-                                    priority = EmotionEngine.EmotionPriority.BEHAVIOR
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    idleLifeController.isEnabled = false
-                }
-
-                // 10.5) 음악 모드 업데이트
-                musicModeController.update(currentTimeMs, deltaTimeMs)
-                val currentEmotion = emotionEngine.currentEmotion
-                if (musicModeController.isActive && currentEmotion == Emotion.NEUTRAL) {
-                    emotionEngine.setEmotion(Emotion.GROOVE, trigger = "음악 재생 감지")
-                }
-                if (!musicModeController.isActive && currentEmotion == Emotion.GROOVE) {
-                    emotionEngine.setEmotion(Emotion.NEUTRAL, trigger = "음악 정지")
-                }
-                // 음악 모드 시선 스윙
-                if (musicModeController.isActive) {
-                    gazeCompositor.musicSway.setTarget(musicModeController.swayX, musicModeController.swayY)
-                    gazeCompositor.musicSway.weight = musicModeController.transitionProgress
-                } else {
-                    gazeCompositor.musicSway.weight = 0f
-                }
+                // 10) Idle Life + 음악 모드 업데이트
+                updateIdleAndMusic(
+                    animLevel = animLevel,
+                    idleLifeController = idleLifeController,
+                    musicModeController = musicModeController,
+                    emotionEngine = emotionEngine,
+                    gazeCompositor = gazeCompositor,
+                    currentTimeMs = currentTimeMs,
+                    deltaTimeMs = deltaTimeMs,
+                    baseEmotion = params.baseEmotion
+                )
 
                 // 11) 어지러움
                 if (isDizzyActive && animLevel == AnimationLevel.FULL) {
@@ -490,9 +474,6 @@ fun RobotEyeScreen(
                 }
 
                 // ── 애니메이션 상태 판별 ──
-                // blinkProgress, gazeCompositor.hasArrived() 제거:
-                //   - 자동 깜빡임(3-5초 간격)이 idle 전환을 반복 차단
-                //   - 센서 노이즈로 hasArrived()가 항상 false → idle 전환 불가
                 val isAnimating = isDizzyActive ||
                     bounceAnimatable.isRunning ||
                     musicModeController.transitionProgress > 0f
@@ -571,8 +552,9 @@ fun RobotEyeScreen(
                 eyeScale = newScale.coerceIn(MIN_EYE_SCALE, MAX_EYE_SCALE)
             }
             .focusable()
-            .watchAiboTouchInput(touchHandler)
     ) {
+        // 터치 핸들러를 별도 자식 Box로 분리 (NotificationBadge보다 z-order 아래)
+        Box(modifier = Modifier.fillMaxSize().watchAiboTouchInput(touchHandler))
         // OLED 블랙스크린 절전: 아무것도 렌더링하지 않음 (순수 검정 = OLED 픽셀 OFF)
         if (!isScreenSleeping) {
             if (isAmbient) {
@@ -596,31 +578,26 @@ fun RobotEyeScreen(
                 }
             }
         }
-    }
-}
 
-// 내부 유틸리티 함수
+        // BT 미연결 오버레이 (폰 미연결 시 이마 위치에 BT 아이콘)
+        if (!isAmbient && !isScreenSleeping && !isPhoneConnected) {
+            BtDisconnectedOverlay()
+        }
 
-private fun handleSpecialBehaviors(
-    behaviorController: BehaviorController,
-    blinkController: BlinkController,
-    emotionEngine: EmotionEngine,
-    gazeCompositor: GazeCompositor
-) {
-    if (behaviorController.shouldWink()) {
-        blinkController.triggerBlink()
-    }
-    if (behaviorController.shouldYawn()) {
-        emotionEngine.setEmotion(
-            emotion = Emotion.SLEEPY,
-            trigger = "하품 (SLEEPY 모드)",
-            priority = EmotionEngine.EmotionPriority.BEHAVIOR
-        )
-        blinkController.triggerDoubleBlink()
-    }
-    if (behaviorController.shouldNodOff()) {
-        gazeCompositor.tapTarget.setTarget(0f, 0.5f)
-        gazeCompositor.tapTarget.weight = 1f
-        blinkController.triggerBlink()
+        // 알림 배지 오버레이
+        val unreadCount by NotificationRepository.unreadCount.collectAsState()
+        if (!isAmbient && unreadCount > 0) {
+            NotificationBadge(
+                count = unreadCount,
+                glowColor = eyeState.glowColor,
+                onTap = {
+                    WatchAiboLogger.d("RobotEyeScreen", "Notification badge tapped")
+                    onNotificationTap()
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp)
+            )
+        }
     }
 }
