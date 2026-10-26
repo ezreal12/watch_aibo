@@ -10,6 +10,16 @@ import com.watchaibo.engine.EmotionEngineHolder
 import com.watchaibo.model.Emotion
 import com.watchaibo.notification.NotificationRepository
 import com.watchaibo.util.WatchAiboLogger
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import com.watchaibo.MainActivity
+import com.watchaibo.R
 
 /**
  * Phone에서 보낸 Wearable 메시지를 수신하는 서비스.
@@ -19,6 +29,8 @@ class PhoneMessageListener : WearableListenerService() {
 
     companion object {
         private const val TAG = "PhoneMessageListener"
+        private const val CHANNEL_ID = "qwen_agent_alerts"
+        private const val NOTIFICATION_ID = 4201
     }
 
     override fun onMessageReceived(event: MessageEvent) {
@@ -96,7 +108,71 @@ class PhoneMessageListener : WearableListenerService() {
         // 3. 메시지 저장
         NotificationRepository.addMessage(emotion.name, payload.message)
         WatchAiboLogger.i(TAG, "알림 수신: [${emotion.name}] ${payload.message.take(50)}")
+
+        // 4. 시스템 알림 표시
+        postAlertNotification(emotion, payload.message)
     }
+    /**
+     * 시스템 알림을 표시한다.
+     *
+     * 기존 구현은 진동 + 앱 내부 저장만 수행해 사용자가 알람을 인지할 수 없었다.
+     */
+    private fun postAlertNotification(emotion: Emotion, message: String) {
+        try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (manager == null) {
+                WatchAiboLogger.w(TAG, "NotificationManager 없음 — 알림 생략")
+                return
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "에이전트 알림",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "에이전트 작업 완료 알림"
+                    enableVibration(true)
+                }
+                manager.createNotificationChannel(channel)
+            }
+
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                WatchAiboLogger.w(TAG, "POST_NOTIFICATIONS 미승인 — 알림 표시 생략")
+                return
+            }
+
+            val intent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pending = PendingIntent.getActivity(
+                this,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("Qwen Agent · ${emotion.name}")
+                .setContentText(message.take(120))
+                .setStyle(NotificationCompat.BigTextStyle().bigText(message.take(300)))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .build()
+
+            manager.notify(NOTIFICATION_ID, notification)
+            WatchAiboLogger.i(TAG, "알림 표시 완료: ${message.take(40)}")
+        } catch (e: Exception) {
+            WatchAiboLogger.e(TAG, "알림 표시 실패", e)
+        }
+    }
+
 
     /**
      * 감정 이름을 Emotion enum으로 안전하게 변환.

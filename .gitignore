@@ -36,3 +36,8 @@ docs/test-evidence/*.png
 
 # Claude backups
 .claude-backup-*/
+
+# Signing keys — 절대 커밋 금지
+*.jks
+*.keystore
+keystore.properties

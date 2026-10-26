@@ -1,7 +1,20 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// 공용 서명 키 (폰 앱과 동일 인증서) — Wear Data Layer 전달에 필수
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val sharedKeystorePath: String? = keystoreProps.getProperty("shared.keystore")
+val hasSharedKey = !sharedKeystorePath.isNullOrBlank() && file(sharedKeystorePath).exists()
+if (!hasSharedKey) {
+    logger.warn("[watchaibo] 공용 keystore 미설정 → 기본 debug 키로 서명됩니다. '서명 불일치'로 워치 메시지 전달이 실패할 수 있습니다.")
 }
 
 android {
@@ -15,9 +28,24 @@ android {
         versionCode = 1
         versionName = "1.0.0"
     }
+    signingConfigs {
+        if (hasSharedKey) {
+            create("shared") {
+                storeFile = file(sharedKeystorePath!!)
+                storePassword = keystoreProps.getProperty("shared.storePassword")
+                keyAlias = keystoreProps.getProperty("shared.keyAlias")
+                keyPassword = keystoreProps.getProperty("shared.keyPassword")
+            }
+        }
+    }
+
 
     buildTypes {
+        debug {
+            if (hasSharedKey) signingConfig = signingConfigs.getByName("shared")
+        }
         release {
+            if (hasSharedKey) signingConfig = signingConfigs.getByName("shared")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
