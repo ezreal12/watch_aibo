@@ -107,6 +107,9 @@ dependencies {
     // Wearable Data Layer
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
 
+    // 단위 테스트
+    testImplementation("junit:junit:4.13.2")
+
     // Coroutines Play Services (Task.await())
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.7.3")
 

@@ -61,13 +61,6 @@ fun MessageListScreen(
         ) {
             missing += Manifest.permission.POST_NOTIFICATIONS
         }
-        if (Build.VERSION.SDK_INT >= 31 &&
-            ContextCompat.checkSelfPermission(activity, Manifest.permission.BLUETOOTH_CONNECT) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            missing += Manifest.permission.BLUETOOTH_CONNECT
-        }
-
         if (missing.isNotEmpty()) {
             ActivityCompat.requestPermissions(activity, missing.toTypedArray(), 1001)
         }

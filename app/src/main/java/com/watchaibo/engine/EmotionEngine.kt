@@ -124,7 +124,8 @@ class EmotionEngine(
     fun setEmotion(
         emotion: Emotion,
         trigger: String,
-        priority: EmotionPriority = EmotionPriority.INTERACTION
+        priority: EmotionPriority = EmotionPriority.INTERACTION,
+        persistent: Boolean = false
     ) {
         // 동일한 감정이면 무시 (트리거만 다른 경우도 무시)
         if (emotion == currentEmotion && !isTransitioning) {
@@ -171,7 +172,7 @@ class EmotionEngine(
         transitionStartTimeMs = -1L // update에서 설정
 
         // 자동 복귀 스케줄링
-        autoRevertScheduled = emotion.shouldAutoRevert
+        autoRevertScheduled = emotion.shouldAutoRevert && !persistent
         emotionSetTimeMs = -1L // update에서 설정
 
         WatchAiboLogger.i(TAG, "감정 설정: ${emotion.name} (우선순위: $priority, " +

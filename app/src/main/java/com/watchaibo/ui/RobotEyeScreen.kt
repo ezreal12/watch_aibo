@@ -358,12 +358,12 @@ fun RobotEyeScreen(
                         emotionEngine.setEmotion(
                             emotion = Emotion.ANGRY,
                             trigger = "폰 미연결",
-                            priority = EmotionEngine.EmotionPriority.BEHAVIOR
+                            priority = EmotionEngine.EmotionPriority.BEHAVIOR,
+                            persistent = true   // 자동 복귀(5s)로 인한 깜빡임 방지
                         )
                     }
-                } else if (emotionEngine.currentEmotion == Emotion.ANGRY &&
-                    emotionEngine.currentTrigger == "폰 미연결"
-                ) {
+                } else if (emotionEngine.currentEmotion == Emotion.ANGRY) {
+                    // 트리거 문자열에 의존하지 않는다 (자동 복귀 등으로 트리거가 바뀔 수 있음)
                     emotionEngine.setEmotion(
                         emotion = Emotion.HAPPY,
                         trigger = "폰 연결 복구",
