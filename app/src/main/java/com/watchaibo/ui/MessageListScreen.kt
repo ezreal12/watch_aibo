@@ -50,21 +50,26 @@ fun MessageListScreen(
 
     val context = LocalContext.current
     LaunchedEffect(Unit) {
-        // 알림 권한은 런처 기동 시가 아니라 사용자가 알림 목록을 열 때 1회 요청한다.
+        // 권한은 런처 기동 시가 아니라 사용자가 알림 목록을 열 때 1회 요청한다.
         // (HOME 앱 onCreate 에서 요청하면 부팅 직후 다이얼로그가 런처를 가린다)
-        if (Build.VERSION.SDK_INT >= 33) {
-            val activity = context.findActivity() ?: return@LaunchedEffect
-            val granted = ContextCompat.checkSelfPermission(
-                activity,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                ActivityCompat.requestPermissions(
-                    activity,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    1001
-                )
-            }
+        val activity = context.findActivity() ?: return@LaunchedEffect
+
+        val missing = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            missing += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (Build.VERSION.SDK_INT >= 31 &&
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            missing += Manifest.permission.BLUETOOTH_CONNECT
+        }
+
+        if (missing.isNotEmpty()) {
+            ActivityCompat.requestPermissions(activity, missing.toTypedArray(), 1001)
         }
     }
 
