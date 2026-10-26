@@ -25,6 +25,16 @@ import androidx.wear.compose.material3.Text
 import com.watchaibo.notification.NotificationRepository
 import com.watchaibo.notification.WatchMessage
 import com.watchaibo.util.WatchAiboLogger
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 
 /**
  * 에이전트 알림 메시지 리스트 화면.
@@ -37,6 +47,26 @@ fun MessageListScreen(
 ) {
     val messages by NotificationRepository.messages.collectAsState()
     val listState = rememberScalingLazyListState()
+
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        // 알림 권한은 런처 기동 시가 아니라 사용자가 알림 목록을 열 때 1회 요청한다.
+        // (HOME 앱 onCreate 에서 요청하면 부팅 직후 다이얼로그가 런처를 가린다)
+        if (Build.VERSION.SDK_INT >= 33) {
+            val activity = context.findActivity() ?: return@LaunchedEffect
+            val granted = ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                ActivityCompat.requestPermissions(
+                    activity,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    1001
+                )
+            }
+        }
+    }
 
     WatchAiboLogger.d("MessageList", "Rendering ${messages.size} messages")
 
@@ -141,4 +171,15 @@ internal fun formatRelativeTime(timestamp: Long): String {
         diff < 86_400_000 -> "${diff / 3_600_000}h ago"
         else -> "${diff / 86_400_000}d ago"
     }
+}
+
+
+/** Compose Context 에서 권한 요청 가능한 Activity 를 찾는다. */
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
 }

@@ -10,10 +10,6 @@ import com.watchaibo.phone.PhoneConnectionManager
 import com.watchaibo.service.KeepAliveService
 import com.watchaibo.ui.WatchAiboNavigation
 import com.watchaibo.util.WatchAiboLogger
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.core.app.ActivityCompat
 import com.watchaibo.phone.SensorDataSender
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,18 +67,6 @@ class MainActivity : ComponentActivity() {
 
         // PhoneConnectionManager 초기화 - 폰 연결 상태 폴링 시작
         PhoneConnectionManager.init(applicationContext)
-
-        // 알림 표시 권한 (Android 13+) — 최초 1회만 요청
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            ActivityCompat.requestPermissions(
-                this,
-                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                REQUEST_POST_NOTIFICATIONS
-            )
-        }
 
         // 센서 데이터 전송 시작 — 폰이 워치 상태를 알 수 있게 함
         SensorDataSender(applicationContext).start(sensorScope)
